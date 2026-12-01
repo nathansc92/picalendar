@@ -185,6 +185,73 @@ class MoveIn(BaseModel):
     direction: Literal["up", "down"]
 
 
+class RoutineIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Name is required")
+        return cleaned
+
+
+class RoutineOut(BaseModel):
+    id: int
+    name: str
+    sort_order: int
+    created_at: str
+    member_ids: list[int]
+    shared_step_count: int
+    is_active: bool
+
+
+class RoutineStepIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    family_member_id: int | None = None
+
+    @field_validator("title")
+    @classmethod
+    def strip_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Title is required")
+        return cleaned
+
+
+class RoutineStepOut(BaseModel):
+    id: int
+    routine_id: int
+    title: str
+    sort_order: int
+    family_member_id: int | None
+    created_at: str
+
+
+class RoutineMembersIn(BaseModel):
+    member_ids: list[int] = Field(default_factory=list)
+
+
+class RoutineProgressItemOut(BaseModel):
+    id: int
+    routine_step_id: int
+    title: str
+    checked: bool
+    sort_order: int
+    shared: bool
+
+
+class RoutineActiveColumnOut(BaseModel):
+    member: FamilyMemberOut
+    items: list[RoutineProgressItemOut]
+
+
+class RoutineActiveOut(BaseModel):
+    routine: RoutineOut | None
+    columns: list[RoutineActiveColumnOut]
+
+
 class AssetIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     location: str = Field(default="", max_length=200)
@@ -315,6 +382,15 @@ SELECT l.id, l.name, l.sort_order, l.created_at,
        COUNT(i.id) AS item_count
 FROM lists l
 LEFT JOIN list_items i ON i.list_id = l.id
+"""
+
+ROUTINE_SQL = """
+SELECT r.id, r.name, r.sort_order, r.created_at,
+       (SELECT COUNT(*) FROM routine_steps s
+        WHERE s.routine_id = r.id AND s.family_member_id IS NULL) AS shared_step_count,
+       CASE WHEN rs.routine_id = r.id THEN 1 ELSE 0 END AS is_active
+FROM routines r
+LEFT JOIN routine_session rs ON rs.id = 1 AND rs.routine_id = r.id
 """
 
 TASK_SQL = """
@@ -524,6 +600,242 @@ def require_list_item(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row:
     if row is None:
         raise HTTPException(status_code=404, detail="List item not found")
     return row
+
+
+def routine_member_ids(conn: sqlite3.Connection, routine_id: int) -> list[int]:
+    rows = conn.execute(
+        """
+        SELECT family_member_id
+        FROM routine_members
+        WHERE routine_id = ?
+        ORDER BY family_member_id ASC
+        """,
+        (routine_id,),
+    ).fetchall()
+    return [int(row["family_member_id"]) for row in rows]
+
+
+def routine_out(conn: sqlite3.Connection, row: sqlite3.Row) -> RoutineOut:
+    return RoutineOut(
+        id=row["id"],
+        name=row["name"],
+        sort_order=row["sort_order"],
+        created_at=row["created_at"],
+        member_ids=routine_member_ids(conn, int(row["id"])),
+        shared_step_count=int(row["shared_step_count"]),
+        is_active=bool(row["is_active"]),
+    )
+
+
+def routine_step_out(row: sqlite3.Row) -> RoutineStepOut:
+    member_id = row["family_member_id"]
+    return RoutineStepOut(
+        id=row["id"],
+        routine_id=row["routine_id"],
+        title=row["title"],
+        sort_order=row["sort_order"],
+        family_member_id=int(member_id) if member_id is not None else None,
+        created_at=row["created_at"],
+    )
+
+
+def require_routine_row(conn: sqlite3.Connection, routine_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM routines WHERE id = ?", (routine_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Routine not found")
+    return row
+
+
+def require_routine(conn: sqlite3.Connection, routine_id: int) -> sqlite3.Row:
+    row = conn.execute(
+        ROUTINE_SQL + " WHERE r.id = ?",
+        (routine_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Routine not found")
+    return row
+
+
+def require_routine_step(conn: sqlite3.Connection, step_id: int) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM routine_steps WHERE id = ?",
+        (step_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Routine step not found")
+    return row
+
+
+def require_routine_progress(conn: sqlite3.Connection, progress_id: int) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM routine_progress WHERE id = ?",
+        (progress_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Routine progress not found")
+    return row
+
+
+def parse_routine_step_scope(
+    scope: str,
+    conn: sqlite3.Connection,
+    routine_id: int,
+) -> int | None:
+    """Return None for shared scope, or a family_member_id for personal scope."""
+    if scope == "shared":
+        return None
+    try:
+        member_id = int(scope)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="scope must be 'shared' or a family member id",
+        ) from exc
+    require_member(conn, member_id)
+    row = conn.execute(
+        """
+        SELECT 1 FROM routine_members
+        WHERE routine_id = ? AND family_member_id = ?
+        """,
+        (routine_id, member_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(
+            status_code=400,
+            detail="That family member is not assigned to this routine",
+        )
+    return member_id
+
+
+def steps_for_member(
+    conn: sqlite3.Connection,
+    routine_id: int,
+    member_id: int,
+) -> list[sqlite3.Row]:
+    """Shared steps first, then personal steps for this member."""
+    shared = conn.execute(
+        """
+        SELECT * FROM routine_steps
+        WHERE routine_id = ? AND family_member_id IS NULL
+        ORDER BY sort_order ASC, id ASC
+        """,
+        (routine_id,),
+    ).fetchall()
+    personal = conn.execute(
+        """
+        SELECT * FROM routine_steps
+        WHERE routine_id = ? AND family_member_id = ?
+        ORDER BY sort_order ASC, id ASC
+        """,
+        (routine_id, member_id),
+    ).fetchall()
+    return list(shared) + list(personal)
+
+
+def activate_routine(conn: sqlite3.Connection, routine_id: int) -> None:
+    require_routine_row(conn, routine_id)
+    member_rows = conn.execute(
+        """
+        SELECT family_member_id
+        FROM routine_members
+        WHERE routine_id = ?
+        ORDER BY family_member_id ASC
+        """,
+        (routine_id,),
+    ).fetchall()
+    if not member_rows:
+        raise HTTPException(
+            status_code=400,
+            detail="Assign at least one person before starting this routine",
+        )
+    for member_row in member_rows:
+        member_id = int(member_row["family_member_id"])
+        steps = steps_for_member(conn, routine_id, member_id)
+        if not steps:
+            member = conn.execute(
+                "SELECT name FROM family_members WHERE id = ?",
+                (member_id,),
+            ).fetchone()
+            name = member["name"] if member else f"Member {member_id}"
+            raise HTTPException(
+                status_code=400,
+                detail=f"{name} has no steps in this routine",
+            )
+    conn.execute("DELETE FROM routine_progress")
+    conn.execute(
+        "UPDATE routine_session SET routine_id = ? WHERE id = 1",
+        (routine_id,),
+    )
+    for member_row in member_rows:
+        member_id = int(member_row["family_member_id"])
+        order = 0
+        for step in steps_for_member(conn, routine_id, member_id):
+            order += 1
+            conn.execute(
+                """
+                INSERT INTO routine_progress (family_member_id, routine_step_id, checked)
+                VALUES (?, ?, 0)
+                """,
+                (member_id, int(step["id"])),
+            )
+
+
+def build_active_routine(conn: sqlite3.Connection) -> RoutineActiveOut:
+    session = conn.execute(
+        "SELECT routine_id FROM routine_session WHERE id = 1"
+    ).fetchone()
+    routine_id = session["routine_id"] if session else None
+    if routine_id is None:
+        return RoutineActiveOut(routine=None, columns=[])
+    routine_row = require_routine(conn, int(routine_id))
+    routine = routine_out(conn, routine_row)
+    member_rows = conn.execute(
+        """
+        SELECT m.id, m.name, m.color, m.created_at, m.google_calendar_id, m.token_file
+        FROM routine_members rm
+        JOIN family_members m ON m.id = rm.family_member_id
+        WHERE rm.routine_id = ?
+        ORDER BY m.name COLLATE NOCASE ASC, m.id ASC
+        """,
+        (routine_id,),
+    ).fetchall()
+    columns: list[RoutineActiveColumnOut] = []
+    for member_row in member_rows:
+        member_id = int(member_row["id"])
+        progress_rows = conn.execute(
+            """
+            SELECT p.id, p.checked, s.id AS routine_step_id, s.title,
+                   s.family_member_id, s.sort_order AS step_sort
+            FROM routine_progress p
+            JOIN routine_steps s ON s.id = p.routine_step_id
+            WHERE p.family_member_id = ?
+              AND s.routine_id = ?
+            ORDER BY
+              CASE WHEN s.family_member_id IS NULL THEN 0 ELSE 1 END,
+              s.sort_order ASC,
+              s.id ASC
+            """,
+            (member_id, routine_id),
+        ).fetchall()
+        items = []
+        for index, progress in enumerate(progress_rows, start=1):
+            items.append(
+                RoutineProgressItemOut(
+                    id=int(progress["id"]),
+                    routine_step_id=int(progress["routine_step_id"]),
+                    title=progress["title"],
+                    checked=bool(progress["checked"]),
+                    sort_order=index,
+                    shared=progress["family_member_id"] is None,
+                )
+            )
+        columns.append(
+            RoutineActiveColumnOut(
+                member=member_out(member_row),
+                items=items,
+            )
+        )
+    return RoutineActiveOut(routine=routine, columns=columns)
 
 
 def require_asset_row(conn: sqlite3.Connection, asset_id: int) -> sqlite3.Row:
@@ -1160,6 +1472,266 @@ def delete_list_item(item_id: int) -> Response:
         require_list_item(conn, item_id)
         conn.execute("DELETE FROM list_items WHERE id = ?", (item_id,))
     return Response(status_code=204)
+
+
+@app.get("/api/routines", response_model=list[RoutineOut])
+def list_routines() -> list[RoutineOut]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            ROUTINE_SQL + " ORDER BY r.sort_order ASC, r.id ASC"
+        ).fetchall()
+        return [routine_out(conn, row) for row in rows]
+
+
+@app.post("/api/routines", response_model=RoutineOut, status_code=201)
+def create_routine(payload: RoutineIn) -> RoutineOut:
+    with get_connection() as conn:
+        cursor = conn.execute(
+            "INSERT INTO routines (name, sort_order) VALUES (?, ?)",
+            (payload.name, next_sort_order(conn, "routines")),
+        )
+        row = require_routine(conn, int(cursor.lastrowid))
+        return routine_out(conn, row)
+
+
+@app.put("/api/routines/{routine_id}", response_model=RoutineOut)
+def update_routine(routine_id: int, payload: RoutineIn) -> RoutineOut:
+    with get_connection() as conn:
+        require_routine_row(conn, routine_id)
+        conn.execute(
+            "UPDATE routines SET name = ? WHERE id = ?",
+            (payload.name, routine_id),
+        )
+        row = require_routine(conn, routine_id)
+        return routine_out(conn, row)
+
+
+@app.post("/api/routines/{routine_id}/move", response_model=RoutineOut)
+def move_routine(routine_id: int, payload: MoveIn) -> RoutineOut:
+    with get_connection() as conn:
+        require_routine_row(conn, routine_id)
+        move_ordered_row(conn, "routines", routine_id, payload.direction)
+        row = require_routine(conn, routine_id)
+        return routine_out(conn, row)
+
+
+@app.delete("/api/routines/{routine_id}", status_code=204)
+def delete_routine(routine_id: int) -> Response:
+    with get_connection() as conn:
+        require_routine_row(conn, routine_id)
+        session = conn.execute(
+            "SELECT routine_id FROM routine_session WHERE id = 1"
+        ).fetchone()
+        if session and session["routine_id"] == routine_id:
+            conn.execute("DELETE FROM routine_progress")
+            conn.execute("UPDATE routine_session SET routine_id = NULL WHERE id = 1")
+        conn.execute("DELETE FROM routines WHERE id = ?", (routine_id,))
+    return Response(status_code=204)
+
+
+@app.get("/api/routines/{routine_id}/members", response_model=list[int])
+def get_routine_members(routine_id: int) -> list[int]:
+    with get_connection() as conn:
+        require_routine_row(conn, routine_id)
+        return routine_member_ids(conn, routine_id)
+
+
+@app.put("/api/routines/{routine_id}/members", response_model=list[int])
+def set_routine_members(routine_id: int, payload: RoutineMembersIn) -> list[int]:
+    with get_connection() as conn:
+        require_routine_row(conn, routine_id)
+        seen: set[int] = set()
+        cleaned: list[int] = []
+        for member_id in payload.member_ids:
+            if member_id in seen:
+                continue
+            require_member(conn, member_id)
+            seen.add(member_id)
+            cleaned.append(member_id)
+        previous = set(routine_member_ids(conn, routine_id))
+        next_set = set(cleaned)
+        removed = previous - next_set
+        for member_id in removed:
+            conn.execute(
+                """
+                DELETE FROM routine_steps
+                WHERE routine_id = ? AND family_member_id = ?
+                """,
+                (routine_id, member_id),
+            )
+        conn.execute(
+            "DELETE FROM routine_members WHERE routine_id = ?",
+            (routine_id,),
+        )
+        for member_id in cleaned:
+            conn.execute(
+                """
+                INSERT INTO routine_members (routine_id, family_member_id)
+                VALUES (?, ?)
+                """,
+                (routine_id, member_id),
+            )
+        return routine_member_ids(conn, routine_id)
+
+
+@app.get("/api/routines/{routine_id}/steps", response_model=list[RoutineStepOut])
+def list_routine_steps(
+    routine_id: int,
+    scope: str = Query(..., description="'shared' or a family member id"),
+) -> list[RoutineStepOut]:
+    with get_connection() as conn:
+        require_routine_row(conn, routine_id)
+        member_id = parse_routine_step_scope(scope, conn, routine_id)
+        if member_id is None:
+            rows = conn.execute(
+                """
+                SELECT * FROM routine_steps
+                WHERE routine_id = ? AND family_member_id IS NULL
+                ORDER BY sort_order ASC, id ASC
+                """,
+                (routine_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM routine_steps
+                WHERE routine_id = ? AND family_member_id = ?
+                ORDER BY sort_order ASC, id ASC
+                """,
+                (routine_id, member_id),
+            ).fetchall()
+    return [routine_step_out(row) for row in rows]
+
+
+@app.post("/api/routines/{routine_id}/steps", response_model=RoutineStepOut, status_code=201)
+def create_routine_step(routine_id: int, payload: RoutineStepIn) -> RoutineStepOut:
+    with get_connection() as conn:
+        require_routine_row(conn, routine_id)
+        member_id = payload.family_member_id
+        if member_id is not None:
+            require_member(conn, member_id)
+            row = conn.execute(
+                """
+                SELECT 1 FROM routine_members
+                WHERE routine_id = ? AND family_member_id = ?
+                """,
+                (routine_id, member_id),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Assign that person to the routine before adding personal steps",
+                )
+        cursor = conn.execute(
+            """
+            INSERT INTO routine_steps (routine_id, title, sort_order, family_member_id)
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                routine_id,
+                payload.title,
+                next_sort_order(
+                    conn,
+                    "routine_steps",
+                    routine_id=routine_id,
+                    step_member_id=member_id,
+                ),
+                member_id,
+            ),
+        )
+        row = require_routine_step(conn, int(cursor.lastrowid))
+    return routine_step_out(row)
+
+
+@app.put("/api/routine-steps/{step_id}", response_model=RoutineStepOut)
+def update_routine_step(step_id: int, payload: RoutineStepIn) -> RoutineStepOut:
+    with get_connection() as conn:
+        existing = require_routine_step(conn, step_id)
+        scope_member = existing["family_member_id"]
+        if payload.family_member_id != (
+            int(scope_member) if scope_member is not None else None
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot change which person a step belongs to; delete and re-add instead",
+            )
+        conn.execute(
+            "UPDATE routine_steps SET title = ? WHERE id = ?",
+            (payload.title, step_id),
+        )
+        row = require_routine_step(conn, step_id)
+    return routine_step_out(row)
+
+
+@app.post("/api/routine-steps/{step_id}/move", response_model=RoutineStepOut)
+def move_routine_step(step_id: int, payload: MoveIn) -> RoutineStepOut:
+    with get_connection() as conn:
+        row = require_routine_step(conn, step_id)
+        routine_id = int(row["routine_id"])
+        member_id = row["family_member_id"]
+        step_member_id = int(member_id) if member_id is not None else None
+        move_ordered_row(
+            conn,
+            "routine_steps",
+            step_id,
+            payload.direction,
+            routine_id=routine_id,
+            step_member_id=step_member_id,
+        )
+        updated = require_routine_step(conn, step_id)
+    return routine_step_out(updated)
+
+
+@app.delete("/api/routine-steps/{step_id}", status_code=204)
+def delete_routine_step(step_id: int) -> Response:
+    with get_connection() as conn:
+        require_routine_step(conn, step_id)
+        conn.execute("DELETE FROM routine_steps WHERE id = ?", (step_id,))
+    return Response(status_code=204)
+
+
+@app.get("/api/routines/active", response_model=RoutineActiveOut)
+def get_active_routine() -> RoutineActiveOut:
+    with get_connection() as conn:
+        return build_active_routine(conn)
+
+
+@app.post("/api/routines/{routine_id}/activate", response_model=RoutineActiveOut)
+def activate_routine_endpoint(routine_id: int) -> RoutineActiveOut:
+    with get_connection() as conn:
+        activate_routine(conn, routine_id)
+        return build_active_routine(conn)
+
+
+@app.post("/api/routine-progress/{progress_id}/toggle", response_model=RoutineProgressItemOut)
+def toggle_routine_progress(progress_id: int) -> RoutineProgressItemOut:
+    with get_connection() as conn:
+        progress = require_routine_progress(conn, progress_id)
+        checked = 0 if progress["checked"] else 1
+        conn.execute(
+            "UPDATE routine_progress SET checked = ? WHERE id = ?",
+            (checked, progress_id),
+        )
+        row = conn.execute(
+            """
+            SELECT p.id, p.checked, s.id AS routine_step_id, s.title,
+                   s.family_member_id, s.sort_order AS step_sort
+            FROM routine_progress p
+            JOIN routine_steps s ON s.id = p.routine_step_id
+            WHERE p.id = ?
+            """,
+            (progress_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Routine progress not found")
+        return RoutineProgressItemOut(
+            id=int(row["id"]),
+            routine_step_id=int(row["routine_step_id"]),
+            title=row["title"],
+            checked=bool(row["checked"]),
+            sort_order=int(row["step_sort"]),
+            shared=row["family_member_id"] is None,
+        )
 
 
 @app.get("/api/events", response_model=list[EventOccurrenceOut])

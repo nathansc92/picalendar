@@ -293,6 +293,23 @@ document.addEventListener("alpine:init", () => {
     listRenameName: "",
     editingItemId: null,
     itemRenameTitle: "",
+    routines: [],
+    routinesView: "active",
+    editingRoutines: false,
+    editingRoutineDetail: false,
+    routineSteps: [],
+    selectedRoutineId: null,
+    routineMemberIds: [],
+    routineStepScope: "shared",
+    activeRoutine: null,
+    routineColumns: [],
+    showRoutinePicker: false,
+    newRoutineName: "",
+    newRoutineStepTitle: "",
+    routineRenameName: "",
+    editingRoutineStepId: null,
+    routineStepRenameTitle: "",
+    routineNameSave: null,
     choreFilter: "all",
     loading: false,
     error: "",
@@ -320,7 +337,6 @@ document.addEventListener("alpine:init", () => {
     calendarLabel: "",
     hiddenMemberIds: [],
     showMemberFilter: false,
-    showChoreFilter: false,
     now: new Date(),
     clockTimer: null,
     syncStatus: {
@@ -383,6 +399,14 @@ document.addEventListener("alpine:init", () => {
       return this.listItems.filter((item) => item.checked).length;
     },
 
+    get selectedRoutine() {
+      return this.routines.find((routine) => routine.id === this.selectedRoutineId) || null;
+    },
+
+    get routineScopeMembers() {
+      return this.members.filter((member) => this.routineMemberIds.includes(member.id));
+    },
+
     get sortedTasks() {
       return this.tasks.slice().sort((a, b) => {
         if (a.next_due_date !== b.next_due_date) {
@@ -413,16 +437,8 @@ document.addEventListener("alpine:init", () => {
       return hidden === 1 ? "Filter · 1 hidden" : `Filter · ${hidden} hidden`;
     },
 
-    choreFilterLabel() {
-      if (this.choreFilter === "all") return "All";
-      if (this.choreFilter === "anyone") return "Anyone";
-      const member = this.members.find((item) => item.id === this.choreFilter);
-      return member ? member.name : "All";
-    },
-
     setChoreFilter(value) {
       this.choreFilter = value;
-      this.showChoreFilter = false;
     },
 
     init() {
@@ -674,12 +690,14 @@ document.addEventListener("alpine:init", () => {
     async refreshAll() {
       this.loading = true;
       try {
-        const [members, chores, assets, tasks, lists] = await Promise.all([
+        const [members, chores, assets, tasks, lists, routines, active] = await Promise.all([
           request("/api/family-members"),
           request("/api/chores"),
           request("/api/assets"),
           request("/api/maintenance-tasks"),
           request("/api/lists"),
+          request("/api/routines"),
+          request("/api/routines/active"),
         ]);
         this.members = members;
         if (!this.memberColorReady) {
@@ -690,7 +708,10 @@ document.addEventListener("alpine:init", () => {
         this.assets = assets;
         this.tasks = tasks;
         this.lists = lists;
+        this.routines = routines;
+        this.applyActiveRoutine(active);
         await this.syncListSelection();
+        await this.syncRoutineSelection();
         this.error = "";
       } catch (error) {
         this.error = error.message || "Could not reach the server.";
@@ -1373,6 +1394,423 @@ document.addEventListener("alpine:init", () => {
       }
     },
 
+    applyActiveRoutine(active) {
+      this.activeRoutine = active.routine;
+      this.routineColumns = active.columns || [];
+      const activeId = active.routine ? active.routine.id : null;
+      this.routines = this.routines.map((routine) => ({
+        ...routine,
+        is_active: routine.id === activeId,
+      }));
+    },
+
+    async loadActiveRoutine() {
+      const active = await request("/api/routines/active");
+      this.applyActiveRoutine(active);
+    },
+
+    openRoutinePicker() {
+      this.closeKeyboard(true);
+      this.showRoutinePicker = true;
+    },
+
+    closeRoutinePicker() {
+      this.showRoutinePicker = false;
+    },
+
+    enterRoutineConfigure() {
+      this.routinesView = "configure";
+      this.error = "";
+      if (!this.selectedRoutineId && this.routines.length) {
+        this.selectRoutine(this.routines[0].id);
+      } else if (this.selectedRoutineId) {
+        this.loadRoutineMembers().catch((error) => {
+          this.error = error.message;
+        });
+        this.loadRoutineSteps().catch((error) => {
+          this.error = error.message;
+        });
+      }
+    },
+
+    exitRoutineConfigure() {
+      this.routinesView = "active";
+      this.editingRoutineStepId = null;
+    },
+
+    async activateRoutine(routineId) {
+      if (this.isBusy("routine-activate")) return;
+      this.setBusy("routine-activate", true);
+      this.error = "";
+      try {
+        const active = await request(`/api/routines/${routineId}/activate`, { method: "POST" });
+        this.applyActiveRoutine(active);
+        this.routines = await request("/api/routines");
+        const activeId = active.routine ? active.routine.id : null;
+        this.routines = this.routines.map((routine) => ({
+          ...routine,
+          is_active: routine.id === activeId,
+        }));
+        this.closeRoutinePicker();
+        this.routinesView = "active";
+      } catch (error) {
+        this.error = error.message;
+      } finally {
+        this.setBusy("routine-activate", false);
+      }
+    },
+
+    async toggleRoutineProgress(item, column) {
+      const key = `rprogress-${item.id}`;
+      if (this.isBusy(key)) return;
+      this.setBusy(key, true);
+      this.error = "";
+      try {
+        const updated = await request(`/api/routine-progress/${item.id}/toggle`, { method: "POST" });
+        const col = this.routineColumns.find((row) => row.member.id === column.member.id);
+        if (col) {
+          const index = col.items.findIndex((row) => row.id === item.id);
+          if (index >= 0) col.items.splice(index, 1, { ...col.items[index], ...updated });
+        }
+      } catch (error) {
+        this.error = error.message;
+      } finally {
+        this.setBusy(key, false);
+      }
+    },
+
+    routineStepScopeQuery() {
+      return this.routineStepScope === "shared" ? "shared" : String(this.routineStepScope);
+    },
+
+    async syncRoutineSelection() {
+      const stillThere = this.routines.some((routine) => routine.id === this.selectedRoutineId);
+      if (!stillThere) {
+        this.selectedRoutineId = this.routines.length ? this.routines[0].id : null;
+        this.editingRoutineStepId = null;
+        this.newRoutineStepTitle = "";
+        this.routineMemberIds = [];
+        if (this.editingRoutineDetail) {
+          const next = this.routines.find((routine) => routine.id === this.selectedRoutineId);
+          this.routineRenameName = next ? next.name : "";
+          if (!next) this.editingRoutineDetail = false;
+        }
+      }
+      if (this.routinesView === "configure" && this.selectedRoutineId) {
+        await this.loadRoutineMembers();
+        await this.loadRoutineSteps();
+      }
+    },
+
+    async refreshRoutines() {
+      const [routines, active] = await Promise.all([
+        request("/api/routines"),
+        request("/api/routines/active"),
+      ]);
+      this.routines = routines;
+      this.applyActiveRoutine(active);
+      await this.syncRoutineSelection();
+    },
+
+    async loadRoutineMembers() {
+      const routineId = this.selectedRoutineId;
+      if (!routineId) {
+        this.routineMemberIds = [];
+        return;
+      }
+      const ids = await request(`/api/routines/${routineId}/members`);
+      if (this.selectedRoutineId !== routineId) return;
+      this.routineMemberIds = ids;
+      if (
+        this.routineStepScope !== "shared" &&
+        !this.routineMemberIds.includes(this.routineStepScope)
+      ) {
+        this.routineStepScope = "shared";
+      }
+    },
+
+    async loadRoutineSteps() {
+      const routineId = this.selectedRoutineId;
+      if (!routineId) {
+        this.routineSteps = [];
+        return;
+      }
+      const scope = this.routineStepScopeQuery();
+      const steps = await request(`/api/routines/${routineId}/steps?scope=${encodeURIComponent(scope)}`);
+      if (this.selectedRoutineId !== routineId) return;
+      if (
+        this.editingRoutineStepId &&
+        this.editingRoutineStepId !== "new" &&
+        !steps.some((step) => step.id === this.editingRoutineStepId)
+      ) {
+        this.editingRoutineStepId = null;
+      }
+      this.routineSteps = steps;
+    },
+
+    async selectRoutine(routineId) {
+      if (routineId === this.selectedRoutineId) return;
+      if (this.editingRoutineDetail) {
+        const saved = await this.saveRoutineName();
+        if (!saved) return;
+      }
+      this.selectedRoutineId = routineId;
+      this.editingRoutineStepId = null;
+      this.newRoutineStepTitle = "";
+      this.routineStepScope = "shared";
+      this.error = "";
+      if (this.editingRoutineDetail) {
+        const next = this.routines.find((routine) => routine.id === routineId);
+        this.routineRenameName = next ? next.name : "";
+      }
+      try {
+        await this.loadRoutineMembers();
+        await this.loadRoutineSteps();
+      } catch (error) {
+        this.error = error.message;
+      }
+    },
+
+    async createRoutine() {
+      const name = this.newRoutineName.trim();
+      if (!name) {
+        this.error = "A routine needs a name.";
+        return;
+      }
+      this.setBusy("routine-add", true);
+      this.error = "";
+      try {
+        const created = await request("/api/routines", { method: "POST", body: { name } });
+        this.newRoutineName = "";
+        this.selectedRoutineId = created.id;
+        this.routineMemberIds = [];
+        this.routineStepScope = "shared";
+        this.editingRoutineStepId = null;
+        if (this.editingRoutineDetail) this.routineRenameName = created.name;
+        if (this.kb && this.activeField && this.activeField.id === "new-routine-name") {
+          this.kb.setInput("");
+        }
+        await this.refreshRoutines();
+        await this.loadRoutineSteps();
+      } catch (error) {
+        this.error = error.message;
+      } finally {
+        this.setBusy("routine-add", false);
+      }
+    },
+
+    async toggleRoutineEditMode() {
+      if (!this.selectedRoutine) return;
+      if (!this.editingRoutineDetail) {
+        this.routineRenameName = this.selectedRoutine.name;
+        this.editingRoutineDetail = true;
+        return;
+      }
+      const saved = await this.saveRoutineName();
+      if (!saved) return;
+      this.editingRoutineDetail = false;
+    },
+
+    async saveRoutineName() {
+      if (this.routineNameSave) return this.routineNameSave;
+      this.routineNameSave = this.persistRoutineName();
+      try {
+        return await this.routineNameSave;
+      } finally {
+        this.routineNameSave = null;
+      }
+    },
+
+    async persistRoutineName() {
+      const name = this.routineRenameName.trim();
+      if (!this.selectedRoutineId) return false;
+      if (!name) {
+        this.error = "A routine needs a name.";
+        return false;
+      }
+      const current = this.routines.find((routine) => routine.id === this.selectedRoutineId);
+      if (current && current.name === name) return true;
+      this.setBusy("routine-rename", true);
+      this.error = "";
+      try {
+        await request(`/api/routines/${this.selectedRoutineId}`, { method: "PUT", body: { name } });
+        if (current) current.name = name;
+        if (this.activeRoutine && this.activeRoutine.id === this.selectedRoutineId) {
+          this.activeRoutine = { ...this.activeRoutine, name };
+        }
+        return true;
+      } catch (error) {
+        this.error = error.message;
+        return false;
+      } finally {
+        this.setBusy("routine-rename", false);
+      }
+    },
+
+    async moveRoutine(routine, direction) {
+      const key = `routine-move-${routine.id}`;
+      if (this.isBusy(key)) return;
+      this.setBusy(key, true);
+      this.error = "";
+      try {
+        await request(`/api/routines/${routine.id}/move`, { method: "POST", body: { direction } });
+        await this.refreshRoutines();
+      } catch (error) {
+        this.error = error.message;
+      } finally {
+        this.setBusy(key, false);
+      }
+    },
+
+    async toggleRoutineMember(memberId) {
+      if (!this.selectedRoutineId || this.isBusy("routine-members")) return;
+      const next = this.routineMemberIds.includes(memberId)
+        ? this.routineMemberIds.filter((id) => id !== memberId)
+        : this.routineMemberIds.concat(memberId);
+      this.setBusy("routine-members", true);
+      this.error = "";
+      try {
+        const ids = await request(`/api/routines/${this.selectedRoutineId}/members`, {
+          method: "PUT",
+          body: { member_ids: next },
+        });
+        this.routineMemberIds = ids;
+        if (
+          this.routineStepScope !== "shared" &&
+          !this.routineMemberIds.includes(this.routineStepScope)
+        ) {
+          this.routineStepScope = "shared";
+          await this.loadRoutineSteps();
+        }
+      } catch (error) {
+        this.error = error.message;
+      } finally {
+        this.setBusy("routine-members", false);
+      }
+    },
+
+    async setRoutineStepScope(scope) {
+      if (this.routineStepScope === scope) return;
+      this.routineStepScope = scope;
+      this.editingRoutineStepId = null;
+      await this.loadRoutineSteps();
+    },
+
+    startNewRoutineStep() {
+      if (this.editingRoutineStepId === "new") return;
+      this.editingRoutineStepId = "new";
+      this.newRoutineStepTitle = "";
+      this.$nextTick(() => {
+        if (this.$refs.newRoutineStep) this.$refs.newRoutineStep.focus();
+      });
+    },
+
+    async commitNewRoutineStep() {
+      if (this.editingRoutineStepId !== "new" || this.isBusy("rstep-add")) return;
+      const title = this.newRoutineStepTitle.trim();
+      const routineId = this.selectedRoutineId;
+      if (!title || !routineId) {
+        this.editingRoutineStepId = null;
+        this.newRoutineStepTitle = "";
+        return;
+      }
+      const familyMemberId = this.routineStepScope === "shared" ? null : this.routineStepScope;
+      this.editingRoutineStepId = null;
+      this.setBusy("rstep-add", true);
+      this.error = "";
+      try {
+        const created = await request(`/api/routines/${routineId}/steps`, {
+          method: "POST",
+          body: { title, family_member_id: familyMemberId },
+        });
+        if (this.selectedRoutineId === created.routine_id) this.routineSteps.push(created);
+        this.newRoutineStepTitle = "";
+        if (this.kb && this.activeField && this.activeField.id === "new-routine-step") {
+          this.kb.setInput("");
+        }
+        if (!this.isTextField(document.activeElement)) this.closeKeyboard(true);
+      } catch (error) {
+        this.newRoutineStepTitle = title;
+        this.editingRoutineStepId = "new";
+        this.error = error.message;
+      } finally {
+        this.setBusy("rstep-add", false);
+      }
+    },
+
+    startEditRoutineStep(step) {
+      if (this.editingRoutineStepId === step.id) return;
+      this.editingRoutineStepId = step.id;
+      this.routineStepRenameTitle = step.title;
+      this.$nextTick(() => {
+        const field = document.getElementById(`edit-step-${step.id}`);
+        if (field) field.focus();
+      });
+    },
+
+    async saveRoutineStepTitle() {
+      const stepId = this.editingRoutineStepId;
+      if (!stepId || stepId === "new" || this.isBusy("rstep-rename")) return;
+      const title = this.routineStepRenameTitle.trim();
+      if (!title) {
+        this.error = "A step needs a name.";
+        return;
+      }
+      const current = this.routineSteps.find((step) => step.id === stepId);
+      if (current && current.title === title) {
+        this.editingRoutineStepId = null;
+        return;
+      }
+      const familyMemberId = current ? current.family_member_id : null;
+      this.setBusy("rstep-rename", true);
+      this.error = "";
+      try {
+        const updated = await request(`/api/routine-steps/${stepId}`, {
+          method: "PUT",
+          body: { title, family_member_id: familyMemberId },
+        });
+        const index = this.routineSteps.findIndex((step) => step.id === updated.id);
+        if (index >= 0) this.routineSteps.splice(index, 1, updated);
+        if (this.editingRoutineStepId === stepId) this.editingRoutineStepId = null;
+        if (!this.isTextField(document.activeElement)) this.closeKeyboard(true);
+      } catch (error) {
+        this.error = error.message;
+      } finally {
+        this.setBusy("rstep-rename", false);
+      }
+    },
+
+    async moveRoutineStep(step, direction) {
+      const key = `rstep-move-${step.id}`;
+      if (this.isBusy(key)) return;
+      this.setBusy(key, true);
+      this.error = "";
+      try {
+        await request(`/api/routine-steps/${step.id}/move`, { method: "POST", body: { direction } });
+        await this.loadRoutineSteps();
+      } catch (error) {
+        this.error = error.message;
+      } finally {
+        this.setBusy(key, false);
+      }
+    },
+
+    async deleteRoutineStep(step) {
+      const key = `rstep-delete-${step.id}`;
+      if (this.isBusy(key)) return;
+      this.setBusy(key, true);
+      this.error = "";
+      try {
+        await request(`/api/routine-steps/${step.id}`, { method: "DELETE" });
+        this.routineSteps = this.routineSteps.filter((row) => row.id !== step.id);
+        if (this.editingRoutineStepId === step.id) this.editingRoutineStepId = null;
+      } catch (error) {
+        this.error = error.message;
+      } finally {
+        this.setBusy(key, false);
+      }
+    },
+
     async markTaskDone(task) {
       const key = `done-${task.id}`;
       if (this.isBusy(key)) return;
@@ -1733,12 +2171,22 @@ document.addEventListener("alpine:init", () => {
         asset: `/api/assets/${pending.id}`,
         task: `/api/maintenance-tasks/${pending.id}`,
         list: `/api/lists/${pending.id}`,
+        routine: `/api/routines/${pending.id}`,
       };
       this.setBusy("delete", true);
       try {
         await request(paths[pending.kind], { method: "DELETE" });
         this.closeDeleteModal();
-        await this.refreshAll();
+        if (pending.kind === "routine") {
+          if (this.selectedRoutineId === pending.id) {
+            this.selectedRoutineId = null;
+            this.routineSteps = [];
+            this.routineMemberIds = [];
+          }
+          await this.refreshAll();
+        } else {
+          await this.refreshAll();
+        }
       } catch (error) {
         this.error = error.message;
       } finally {

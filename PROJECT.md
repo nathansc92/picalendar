@@ -112,6 +112,35 @@ family-dashboard/
 * `sort_order` INTEGER NOT NULL (order within that list; checking an item does not move it)
 * `created_at` TEXT
 
+### `routines`
+* `id` INTEGER PRIMARY KEY AUTOINCREMENT
+* `name` TEXT NOT NULL
+* `sort_order` INTEGER NOT NULL
+* `created_at` TEXT
+
+### `routine_steps` (template; not checked until a routine is active)
+* `id` INTEGER PRIMARY KEY AUTOINCREMENT
+* `routine_id` INTEGER NOT NULL REFERENCES `routines(id)` ON DELETE CASCADE
+* `title` TEXT NOT NULL
+* `sort_order` INTEGER NOT NULL (ordered within routine and scope)
+* `family_member_id` INTEGER NULL REFERENCES `family_members(id)` ON DELETE CASCADE — **NULL = shared step for everyone assigned**
+* `created_at` TEXT
+
+### `routine_members`
+* `routine_id` INTEGER NOT NULL REFERENCES `routines(id)` ON DELETE CASCADE
+* `family_member_id` INTEGER NOT NULL REFERENCES `family_members(id)` ON DELETE CASCADE
+* PRIMARY KEY (`routine_id`, `family_member_id`)
+
+### `routine_session` (singleton row `id = 1`)
+* `routine_id` INTEGER NULL REFERENCES `routines(id)` ON DELETE SET NULL — which routine is currently active
+
+### `routine_progress` (per-person checkmarks while a routine is active)
+* `id` INTEGER PRIMARY KEY AUTOINCREMENT
+* `family_member_id` INTEGER NOT NULL REFERENCES `family_members(id)` ON DELETE CASCADE
+* `routine_step_id` INTEGER NOT NULL REFERENCES `routine_steps(id)` ON DELETE CASCADE
+* `checked` BOOLEAN DEFAULT 0
+* UNIQUE (`family_member_id`, `routine_step_id`)
+
 ---
 
 ## 6. Feature Specifications
@@ -147,6 +176,16 @@ family-dashboard/
 * Items have a large checkbox. Checked items stay in place with a strikethrough. **Clear checked** deletes every checked item on the open list and leaves the rest in order. **Edit** beside that button reveals up, down, and delete icons on each item, and turns the list name into a text field. It switches to **Done** and hides those icons again.
 * Tap an item's text at any time to rename it. The last row is a dim blank item: type a name and leave the field to add it, or leave it blank and nothing is added. Deleting a whole list still asks for confirmation, from the list's trash icon.
 * Names use the on-screen keyboard.
+
+### Tab 5: Routines
+* Fifth header tab **Routines**, after Lists.
+* **Active view (default):** **Start New Routine** opens a picker of configured routines. Starting one clears all checkmarks from the previously active routine and shows a side-by-side column per assigned person (width scales with how many people are in the routine).
+* Each column lists that person’s steps for the active routine: shared steps (`family_member_id` NULL), then any steps defined only for that person. Large checkboxes match Lists/Chores; checking is independent per column.
+* The active routine persists across refresh and reboot until another routine is started.
+* **Configure…** switches to a two-pane editor: routine names on the left (same Edit / reorder / delete pattern as Lists), assignment and steps on the right.
+* **People in this routine:** color member chips toggle who is assigned.
+* **Edit steps for:** **Everyone** edits shared steps; each assigned person’s chip edits steps only for them (same add / rename / reorder / delete pattern as Lists, without checkboxes).
+* A routine cannot be started unless every assigned person has at least one applicable step (shared and/or personal). Unassigning a person removes their personal template steps for that routine.
 
 ---
 

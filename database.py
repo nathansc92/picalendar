@@ -206,6 +206,66 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_list_items_order ON list_items(list_id, sort_order)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS routines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now'))
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS routine_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                routine_id INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                sort_order INTEGER NOT NULL,
+                family_member_id INTEGER REFERENCES family_members(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now'))
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS routine_members (
+                routine_id INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+                family_member_id INTEGER NOT NULL REFERENCES family_members(id) ON DELETE CASCADE,
+                PRIMARY KEY (routine_id, family_member_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS routine_session (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                routine_id INTEGER REFERENCES routines(id) ON DELETE SET NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS routine_progress (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                family_member_id INTEGER NOT NULL REFERENCES family_members(id) ON DELETE CASCADE,
+                routine_step_id INTEGER NOT NULL REFERENCES routine_steps(id) ON DELETE CASCADE,
+                checked INTEGER NOT NULL DEFAULT 0 CHECK (checked IN (0, 1)),
+                UNIQUE (family_member_id, routine_step_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_routines_order ON routines(sort_order)"
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_routine_steps_scope
+            ON routine_steps(routine_id, family_member_id, sort_order)
+            """
+        )
+        conn.execute("INSERT OR IGNORE INTO routine_session (id, routine_id) VALUES (1, NULL)")
         seed_if_empty(conn)
         seed_events_if_empty(conn)
         _repair_stale_sync_cursors(conn)
@@ -465,21 +525,52 @@ def seed_events_if_empty(conn: sqlite3.Connection) -> None:
     )
 
 
-_ORDERED_TABLES = ("lists", "list_items")
+_ORDERED_TABLES = ("lists", "list_items", "routines", "routine_steps")
+
+_sentinel_unset = object()
 
 
 def next_sort_order(
     conn: sqlite3.Connection,
     table: str,
     list_id: int | None = None,
+    routine_id: int | None = None,
+    step_member_id: int | None = _sentinel_unset,
 ) -> int:
-    """Next sort_order for a new list, or for a new item on one list."""
+    """Next sort_order for a new list/routine, or for a new item/step in one scope."""
     if table not in _ORDERED_TABLES:
         raise ValueError(f"Unsupported table: {table}")
     if table == "lists":
         row = conn.execute(
             "SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM lists"
         ).fetchone()
+    elif table == "routines":
+        row = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM routines"
+        ).fetchone()
+    elif table == "routine_steps":
+        if routine_id is None:
+            raise ValueError("routine_id is required for routine_steps")
+        if step_member_id is _sentinel_unset:
+            raise ValueError("step_member_id is required for routine_steps (use None for shared)")
+        if step_member_id is None:
+            row = conn.execute(
+                """
+                SELECT COALESCE(MAX(sort_order), 0) + 1 AS n
+                FROM routine_steps
+                WHERE routine_id = ? AND family_member_id IS NULL
+                """,
+                (routine_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT COALESCE(MAX(sort_order), 0) + 1 AS n
+                FROM routine_steps
+                WHERE routine_id = ? AND family_member_id = ?
+                """,
+                (routine_id, step_member_id),
+            ).fetchone()
     else:
         row = conn.execute(
             """
@@ -498,6 +589,8 @@ def move_ordered_row(
     row_id: int,
     direction: str,
     list_id: int | None = None,
+    routine_id: int | None = None,
+    step_member_id: int | None = _sentinel_unset,
 ) -> None:
     """Swap a row with its neighbor and rewrite sort_order as 1..n.
 
@@ -512,6 +605,31 @@ def move_ordered_row(
         rows = conn.execute(
             "SELECT id FROM lists ORDER BY sort_order ASC, id ASC"
         ).fetchall()
+    elif table == "routines":
+        rows = conn.execute(
+            "SELECT id FROM routines ORDER BY sort_order ASC, id ASC"
+        ).fetchall()
+    elif table == "routine_steps":
+        if routine_id is None or step_member_id is _sentinel_unset:
+            raise ValueError("routine_id and step_member_id required for routine_steps")
+        if step_member_id is None:
+            rows = conn.execute(
+                """
+                SELECT id FROM routine_steps
+                WHERE routine_id = ? AND family_member_id IS NULL
+                ORDER BY sort_order ASC, id ASC
+                """,
+                (routine_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id FROM routine_steps
+                WHERE routine_id = ? AND family_member_id = ?
+                ORDER BY sort_order ASC, id ASC
+                """,
+                (routine_id, step_member_id),
+            ).fetchall()
     else:
         rows = conn.execute(
             """

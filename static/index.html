@@ -26,6 +26,9 @@
         <button type="button" @click="tab = 'lists'"
           class="min-h-12 rounded-2xl px-4 text-base font-bold"
           :class="tab === 'lists' ? 'bg-white text-stone-900' : 'bg-stone-800 text-white'">Lists</button>
+        <button type="button" @click="tab = 'routines'"
+          class="min-h-12 rounded-2xl px-4 text-base font-bold"
+          :class="tab === 'routines' ? 'bg-white text-stone-900' : 'bg-stone-800 text-white'">Routines</button>
       </nav>
       <div class="flex shrink-0 items-center gap-3">
         <p class="text-xl font-bold tabular-nums" x-text="clockLabel()"></p>
@@ -101,34 +104,24 @@
       </section>
 
       <section x-show="tab === 'chores'" class="h-full overflow-y-auto px-4 py-2" :class="keyboardOpen && 'pb-[380px]'">
-        <div class="mb-2 flex flex-wrap items-center gap-3">
+        <div class="mb-2 flex flex-wrap items-center gap-2">
           <h2 class="text-xl font-extrabold">Chores</h2>
           <p class="text-base text-stone-600"><span x-text="openChoreCount"></span> still to do</p>
-          <div class="relative" @click.outside="showChoreFilter = false">
-            <button type="button" @click.stop="showChoreFilter = !showChoreFilter"
-              class="min-h-12 rounded-2xl px-4 text-base font-bold"
-              :class="choreFilter !== 'all' ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'"
-              :aria-expanded="showChoreFilter ? 'true' : 'false'"
-              aria-haspopup="true"
-              x-text="choreFilterLabel()"></button>
-            <div x-show="showChoreFilter"
-              class="absolute left-0 top-full z-30 mt-2 flex w-max min-w-48 flex-col gap-2 rounded-2xl bg-white p-3 shadow-xl ring-1 ring-stone-200"
-              role="group" aria-label="Filter chores">
-              <button type="button" @click="setChoreFilter('all')"
-                class="min-h-12 rounded-full px-4 text-base font-bold"
-                :class="choreFilter === 'all' ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">All</button>
-              <template x-for="member in members" :key="member.id">
-                <button type="button" @click="setChoreFilter(member.id)"
-                  class="inline-flex min-h-12 items-center gap-2 rounded-full px-4 text-base font-bold"
-                  :class="choreFilter === member.id ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">
-                  <span class="h-4 w-4 rounded-full" :style="`background-color: ${member.color}`"></span>
-                  <span x-text="member.name"></span>
-                </button>
-              </template>
-              <button type="button" @click="setChoreFilter('anyone')"
-                class="min-h-12 rounded-full px-4 text-base font-bold"
-                :class="choreFilter === 'anyone' ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">Anyone</button>
-            </div>
+          <div class="flex flex-wrap items-center gap-2" role="group" aria-label="Filter chores">
+            <button type="button" @click="setChoreFilter('all')"
+              class="min-h-12 rounded-full px-4 text-base font-bold"
+              :class="choreFilter === 'all' ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">All</button>
+            <template x-for="member in members" :key="member.id">
+              <button type="button" @click="setChoreFilter(member.id)"
+                class="inline-flex min-h-12 items-center gap-2 rounded-full px-4 text-base font-bold"
+                :class="choreFilter === member.id ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">
+                <span class="h-4 w-4 rounded-full" :style="`background-color: ${member.color}`"></span>
+                <span x-text="member.name"></span>
+              </button>
+            </template>
+            <button type="button" @click="setChoreFilter('anyone')"
+              class="min-h-12 rounded-full px-4 text-base font-bold"
+              :class="choreFilter === 'anyone' ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">Anyone</button>
           </div>
           <button type="button" @click="openAddChore()"
             class="ml-auto min-h-12 rounded-2xl bg-teal-700 px-4 text-base font-bold text-white active:bg-teal-800">+ Add Chore</button>
@@ -378,7 +371,229 @@
           </div>
         </div>
       </section>
+
+      <section x-show="tab === 'routines'" class="flex h-full min-h-0 flex-col px-4 py-2" :class="keyboardOpen && 'pb-[380px]'">
+        <div x-show="error" role="alert" class="mb-2 flex items-center justify-between gap-4 rounded-2xl bg-red-100 px-5 py-3 text-lg text-red-900">
+          <span x-text="error"></span>
+          <button type="button" @click="error = ''" class="min-h-12 rounded-xl bg-red-700 px-4 font-bold text-white">Dismiss</button>
+        </div>
+
+        <template x-if="routinesView === 'active'">
+          <div class="flex min-h-0 flex-1 flex-col gap-3">
+            <div class="flex flex-wrap items-center gap-3">
+              <button type="button" @click="openRoutinePicker()"
+                class="min-h-12 rounded-2xl bg-teal-700 px-5 text-base font-bold text-white active:bg-teal-800">Start Routine</button>
+              <h2 class="min-w-0 flex-1 truncate text-center text-2xl font-extrabold" x-text="activeRoutine ? activeRoutine.name : 'No routine running'"></h2>
+              <button type="button" @click="enterRoutineConfigure()"
+                class="min-h-12 rounded-2xl bg-white px-5 text-base font-bold text-stone-900 ring-1 ring-stone-300">Configure…</button>
+            </div>
+            <div x-show="!activeRoutine && !loading" class="flex flex-1 items-center justify-center rounded-3xl bg-white px-6 text-center text-2xl text-stone-500 ring-1 ring-stone-200">
+              Tap <span class="font-bold text-stone-800">Start Routine</span> to begin a checklist.
+            </div>
+            <div x-show="activeRoutine" class="flex min-h-0 flex-1 gap-3 overflow-x-auto">
+              <template x-for="column in routineColumns" :key="column.member.id">
+                <article class="flex min-w-[12rem] flex-1 flex-col overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-stone-200">
+                  <header class="border-b border-stone-200 px-4 py-3">
+                    <div class="flex items-center justify-center gap-2">
+                      <span class="h-4 w-4 rounded-full" :style="`background-color: ${column.member.color}`"></span>
+                      <h3 class="text-2xl font-extrabold" x-text="column.member.name"></h3>
+                    </div>
+                  </header>
+                  <ul class="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+                    <template x-for="item in column.items" :key="item.id">
+                      <li class="flex items-center gap-2 rounded-3xl bg-stone-50 p-3 ring-1 ring-stone-200" :class="item.checked && 'opacity-70'">
+                        <button type="button"
+                          class="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border-4 text-3xl font-bold"
+                          :class="item.checked ? 'border-teal-700 bg-teal-700 text-white' : 'border-stone-300 bg-white text-transparent'"
+                          :aria-pressed="item.checked ? 'true' : 'false'"
+                          @click="toggleRoutineProgress(item, column)">✓</button>
+                        <button type="button" @click="toggleRoutineProgress(item, column)"
+                          class="min-h-12 min-w-0 flex-1 truncate rounded-xl px-2 text-left text-2xl font-bold"
+                          :class="item.checked && 'line-through'"
+                          :aria-label="item.checked ? 'Uncheck item' : 'Check item'"
+                          x-text="item.title"></button>
+                      </li>
+                    </template>
+                  </ul>
+                </article>
+              </template>
+            </div>
+          </div>
+        </template>
+
+        <template x-if="routinesView === 'configure'">
+          <div class="flex min-h-0 flex-1 flex-col gap-2">
+            <div class="flex items-center gap-3">
+              <button type="button" @click="exitRoutineConfigure()"
+                class="min-h-12 rounded-2xl bg-stone-200 px-4 text-base font-bold text-stone-900">Back</button>
+              <h2 class="text-xl font-extrabold">Configure Routines</h2>
+            </div>
+            <div class="flex min-h-0 flex-1 gap-3">
+              <aside class="flex w-96 shrink-0 flex-col rounded-3xl bg-white shadow-sm ring-1 ring-stone-200">
+                <div class="flex items-center justify-between gap-2 px-3 pt-3">
+                  <h2 class="text-2xl font-extrabold">Routines</h2>
+                  <button type="button" @click="editingRoutines = !editingRoutines"
+                    class="min-h-12 rounded-2xl px-4 text-base font-bold"
+                    :class="editingRoutines ? 'bg-stone-900 text-white' : 'bg-white text-stone-900 ring-1 ring-stone-300'"
+                    x-text="editingRoutines ? 'Done' : 'Edit'"></button>
+                </div>
+                <div class="min-h-0 flex-1 overflow-y-auto p-3">
+                  <p x-show="loading && routines.length === 0" class="px-2 py-8 text-center text-lg text-stone-500">Loading…</p>
+                  <p x-show="!loading && routines.length === 0" class="px-2 py-8 text-center text-lg text-stone-500">No routines yet.</p>
+                  <ul>
+                    <template x-for="(routine, index) in routines" :key="routine.id">
+                      <li class="mb-2 flex items-center gap-1 rounded-2xl p-2" :class="selectedRoutineId === routine.id ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-900'">
+                        <button type="button" @click="selectRoutine(routine.id)"
+                          class="flex min-h-12 min-w-0 flex-1 items-center justify-between gap-2 rounded-xl px-2 text-left text-lg font-bold">
+                          <span class="truncate" x-text="routine.name"></span>
+                          <span x-show="!editingRoutines && routine.is_active" class="shrink-0 text-sm font-semibold uppercase tracking-wide" :class="selectedRoutineId === routine.id ? 'text-teal-300' : 'text-teal-700'">Active</span>
+                        </button>
+                        <div x-show="editingRoutines" class="flex shrink-0 items-center gap-1">
+                          <button type="button" @click="moveRoutine(routine, 'up')" :disabled="index === 0 || isBusy('routine-move-' + routine.id)"
+                            aria-label="Move routine up"
+                            class="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-stone-900 ring-1 ring-stone-300 disabled:bg-stone-600 disabled:text-stone-300 disabled:opacity-100 disabled:ring-0">
+                            <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg>
+                          </button>
+                          <button type="button" @click="moveRoutine(routine, 'down')" :disabled="index === routines.length - 1 || isBusy('routine-move-' + routine.id)"
+                            aria-label="Move routine down"
+                            class="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-stone-900 ring-1 ring-stone-300 disabled:bg-stone-600 disabled:text-stone-300 disabled:opacity-100 disabled:ring-0">
+                            <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10l6 6 6-6"/></svg>
+                          </button>
+                          <button type="button" @click="askDelete('routine', routine)"
+                            aria-label="Delete routine"
+                            class="flex h-12 w-12 items-center justify-center rounded-xl bg-rose-600 text-white">
+                            <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M7 7l1 13h8l1-13"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+                          </button>
+                        </div>
+                      </li>
+                    </template>
+                  </ul>
+                </div>
+                <form class="border-t border-stone-200 p-3" data-keep-keyboard @submit.prevent="createRoutine()">
+                  <label class="sr-only" for="new-routine-name">New routine name</label>
+                  <input id="new-routine-name" x-model="newRoutineName" type="text" inputmode="none" data-keyboard="text" maxlength="80" placeholder="New routine"
+                    class="w-full rounded-2xl border-2 border-stone-300 px-4 text-xl">
+                  <button type="submit" :disabled="isBusy('routine-add')"
+                    class="mt-2 min-h-12 w-full rounded-2xl bg-teal-700 px-4 text-base font-bold text-white active:bg-teal-800 disabled:opacity-60">New Routine</button>
+                </form>
+              </aside>
+
+              <div class="flex min-w-0 flex-1 flex-col rounded-3xl bg-white shadow-sm ring-1 ring-stone-200">
+                <div x-show="!selectedRoutine" class="flex flex-1 items-center justify-center px-6 text-center text-2xl text-stone-500">
+                  Create a routine to get started.
+                </div>
+                <template x-if="selectedRoutine">
+                  <div class="flex min-h-0 flex-1 flex-col">
+                    <div class="flex flex-wrap items-center gap-2 border-b border-stone-200 p-3">
+                      <h2 class="min-w-0 flex-1 truncate text-2xl font-extrabold" x-show="!editingRoutineDetail" x-text="selectedRoutine.name"></h2>
+                      <form x-show="editingRoutineDetail" class="min-w-0 flex-1" data-keep-keyboard @submit.prevent="saveRoutineName()">
+                        <label class="sr-only" for="rename-routine">Routine name</label>
+                        <input id="rename-routine" x-ref="routineRename" x-model="routineRenameName" type="text" inputmode="none" data-keyboard="text" maxlength="80"
+                          class="w-full rounded-2xl border-2 border-stone-300 px-4 text-xl" @focusout="saveRoutineName()">
+                      </form>
+                      <button type="button" @click="toggleRoutineEditMode()"
+                        class="min-h-12 rounded-xl px-4 text-lg font-bold"
+                        :class="editingRoutineDetail ? 'bg-stone-900 text-white' : 'bg-white text-stone-900 ring-1 ring-stone-300'"
+                        x-text="editingRoutineDetail ? 'Done' : 'Edit'"></button>
+                    </div>
+                    <div class="space-y-3 border-b border-stone-200 p-3">
+                      <p class="text-lg font-bold text-stone-600">People in this routine</p>
+                      <div class="flex flex-wrap gap-2" role="group" aria-label="Routine members">
+                        <template x-for="member in members" :key="'rm-' + member.id">
+                          <button type="button" @click="toggleRoutineMember(member.id)"
+                            class="inline-flex min-h-12 items-center gap-2 rounded-full px-4 text-base font-bold"
+                            :class="routineMemberIds.includes(member.id) ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">
+                            <span class="h-4 w-4 rounded-full" :style="`background-color: ${member.color}`"></span>
+                            <span x-text="member.name"></span>
+                          </button>
+                        </template>
+                      </div>
+                      <p class="text-lg font-bold text-stone-600">Edit steps for</p>
+                      <div class="flex flex-wrap gap-2" role="group" aria-label="Step scope">
+                        <button type="button" @click="setRoutineStepScope('shared')"
+                          class="min-h-12 rounded-full px-4 text-base font-bold"
+                          :class="routineStepScope === 'shared' ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">Everyone</button>
+                        <template x-for="member in routineScopeMembers" :key="'rs-' + member.id">
+                          <button type="button" @click="setRoutineStepScope(member.id)"
+                            class="inline-flex min-h-12 items-center gap-2 rounded-full px-4 text-base font-bold"
+                            :class="routineStepScope === member.id ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300'">
+                            <span class="h-4 w-4 rounded-full" :style="`background-color: ${member.color}`"></span>
+                            <span x-text="member.name"></span>
+                          </button>
+                        </template>
+                      </div>
+                    </div>
+                    <div class="min-h-0 flex-1 overflow-y-auto p-3">
+                      <ul class="space-y-3">
+                        <template x-for="(step, index) in routineSteps" :key="step.id">
+                          <li class="flex items-center gap-2 rounded-3xl bg-stone-50 p-3 ring-1 ring-stone-200">
+                            <button type="button" x-show="editingRoutineStepId !== step.id" @click="startEditRoutineStep(step)"
+                              class="min-h-12 min-w-0 flex-1 truncate rounded-xl px-2 text-left text-2xl font-bold" x-text="step.title"></button>
+                            <form x-show="editingRoutineStepId === step.id" class="min-w-0 flex-1" data-keep-keyboard @submit.prevent="saveRoutineStepTitle()">
+                              <label class="sr-only" :for="'edit-step-' + step.id">Step name</label>
+                              <input :id="'edit-step-' + step.id" x-model="routineStepRenameTitle" type="text" inputmode="none" data-keyboard="text" maxlength="200"
+                                class="w-full rounded-2xl border-2 border-stone-300 px-4 text-xl" @focusout="saveRoutineStepTitle()">
+                            </form>
+                            <div x-show="editingRoutineDetail" class="flex shrink-0 items-center gap-1">
+                              <button type="button" @click="moveRoutineStep(step, 'up')" :disabled="index === 0 || isBusy('rstep-move-' + step.id)"
+                                aria-label="Move step up"
+                                class="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-stone-900 ring-1 ring-stone-300 disabled:bg-stone-300 disabled:text-stone-400 disabled:opacity-100 disabled:ring-0">
+                                <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg>
+                              </button>
+                              <button type="button" @click="moveRoutineStep(step, 'down')" :disabled="index === routineSteps.length - 1 || isBusy('rstep-move-' + step.id)"
+                                aria-label="Move step down"
+                                class="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-stone-900 ring-1 ring-stone-300 disabled:bg-stone-300 disabled:text-stone-400 disabled:opacity-100 disabled:ring-0">
+                                <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10l6 6 6-6"/></svg>
+                              </button>
+                              <button type="button" @click="deleteRoutineStep(step)" :disabled="isBusy('rstep-delete-' + step.id)"
+                                aria-label="Delete step"
+                                class="flex h-12 w-12 items-center justify-center rounded-xl bg-rose-600 text-white disabled:opacity-60">
+                                <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M7 7l1 13h8l1-13"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+                              </button>
+                            </div>
+                          </li>
+                        </template>
+                        <li class="flex items-center gap-2 rounded-3xl bg-stone-50 p-3 text-stone-400 ring-1 ring-stone-200">
+                          <button type="button" x-show="editingRoutineStepId !== 'new'" @click="startNewRoutineStep()"
+                            class="min-h-12 min-w-0 flex-1 truncate rounded-xl px-2 text-left text-2xl font-bold text-stone-400">Add a step</button>
+                          <form x-show="editingRoutineStepId === 'new'" class="min-w-0 flex-1" data-keep-keyboard @submit.prevent="commitNewRoutineStep()">
+                            <label class="sr-only" for="new-routine-step">New step</label>
+                            <input id="new-routine-step" x-ref="newRoutineStep" x-model="newRoutineStepTitle" type="text" inputmode="none" data-keyboard="text" maxlength="200"
+                              class="w-full rounded-2xl border-2 border-stone-300 px-4 text-xl text-stone-900" @focusout="commitNewRoutineStep()">
+                          </form>
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </div>
+        </template>
+      </section>
     </main>
+
+    <div x-show="showRoutinePicker" class="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-stone-900/50 p-8 pt-16" @pointerdown.self="closeRoutinePicker()">
+      <div class="w-full max-w-2xl rounded-3xl bg-white p-8 shadow-2xl">
+        <h3 class="text-3xl font-extrabold">Start a routine</h3>
+        <p class="mt-2 text-lg text-stone-600">This clears checkmarks from the routine that is running now.</p>
+        <p x-show="!loading && routines.length === 0" class="mt-8 text-center text-xl text-stone-500">No routines configured yet. Open Configure to add one.</p>
+        <ul class="mt-6 space-y-3">
+          <template x-for="routine in routines" :key="'pick-' + routine.id">
+            <li>
+              <button type="button" @click="activateRoutine(routine.id)" :disabled="isBusy('routine-activate')"
+                class="min-h-16 w-full rounded-2xl bg-stone-100 px-6 text-left text-2xl font-bold text-stone-900 ring-1 ring-stone-300 active:bg-teal-700 active:text-white disabled:opacity-60">
+                <span x-text="routine.name"></span>
+                <span x-show="routine.is_active" class="ml-3 text-base font-semibold text-teal-700">(current)</span>
+              </button>
+            </li>
+          </template>
+        </ul>
+        <div class="mt-8 flex justify-end">
+          <button type="button" @click="closeRoutinePicker()" class="min-h-14 rounded-2xl bg-stone-200 px-6 text-xl font-bold">Cancel</button>
+        </div>
+      </div>
+    </div>
 
     <div id="keyboard-dock"
       class="fixed inset-x-0 bottom-0 z-50 border-t-4 border-teal-700 bg-stone-800 shadow-2xl transition-transform duration-200"
@@ -656,6 +871,7 @@
         <p class="mt-4 text-xl text-stone-700" x-text="pendingDelete ? pendingDelete.name : ''"></p>
         <p class="mt-2 text-lg text-stone-500" x-show="pendingDelete && pendingDelete.kind === 'asset'">Deleting an asset also removes its maintenance tasks.</p>
         <p class="mt-2 text-lg text-stone-500" x-show="pendingDelete && pendingDelete.kind === 'list'">Deleting a list also removes its items.</p>
+        <p class="mt-2 text-lg text-stone-500" x-show="pendingDelete && pendingDelete.kind === 'routine'">Deleting a routine also removes its steps and assignments.</p>
         <div class="mt-8 flex justify-end gap-3">
           <button type="button" @click="closeDeleteModal()" class="min-h-14 rounded-2xl bg-stone-200 px-6 text-xl font-bold">Cancel</button>
           <button type="button" @click="confirmDelete()" :disabled="isBusy('delete')"
