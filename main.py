@@ -87,6 +87,7 @@ class FamilyMemberIn(BaseModel):
 
 class FamilyMemberOut(FamilyMemberIn):
     id: int
+    sort_order: int
     created_at: str
     google_calendar_id: str | None = None
     linked: bool = False
@@ -413,10 +414,12 @@ LEFT JOIN family_members m ON m.id = e.member_id
 def member_out(row: sqlite3.Row) -> FamilyMemberOut:
     keys = set(row.keys())
     calendar_id = row["google_calendar_id"] if "google_calendar_id" in keys else None
+    sort_order = int(row["sort_order"]) if "sort_order" in keys else 0
     return FamilyMemberOut(
         id=row["id"],
         name=row["name"],
         color=row["color"],
+        sort_order=sort_order,
         created_at=row["created_at"],
         google_calendar_id=calendar_id,
         linked=google_calendar.member_is_linked(row),
@@ -791,11 +794,11 @@ def build_active_routine(conn: sqlite3.Connection) -> RoutineActiveOut:
     routine = routine_out(conn, routine_row)
     member_rows = conn.execute(
         """
-        SELECT m.id, m.name, m.color, m.created_at, m.google_calendar_id, m.token_file
+        SELECT m.id, m.name, m.color, m.sort_order, m.created_at, m.google_calendar_id, m.token_file
         FROM routine_members rm
         JOIN family_members m ON m.id = rm.family_member_id
         WHERE rm.routine_id = ?
-        ORDER BY m.name COLLATE NOCASE ASC, m.id ASC
+        ORDER BY m.sort_order ASC, m.id ASC
         """,
         (routine_id,),
     ).fetchall()
@@ -1011,7 +1014,7 @@ def unlink_google(member_id: int) -> Response:
 def list_members() -> list[FamilyMemberOut]:
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM family_members ORDER BY name COLLATE NOCASE, id"
+            "SELECT * FROM family_members ORDER BY sort_order ASC, id ASC"
         ).fetchall()
     return [member_out(row) for row in rows]
 
@@ -1021,8 +1024,8 @@ def create_member(payload: FamilyMemberIn) -> FamilyMemberOut:
     with get_connection() as conn:
         require_unique_member_name(conn, payload.name)
         cursor = conn.execute(
-            "INSERT INTO family_members (name, color) VALUES (?, ?)",
-            (payload.name, payload.color),
+            "INSERT INTO family_members (name, color, sort_order) VALUES (?, ?, ?)",
+            (payload.name, payload.color, next_sort_order(conn, "family_members")),
         )
         row = require_member_row(conn, int(cursor.lastrowid))
     return member_out(row)
@@ -1047,6 +1050,15 @@ def update_member_calendar(member_id: int, payload: MemberCalendarIn) -> FamilyM
             "UPDATE family_members SET google_calendar_id = ? WHERE id = ?",
             (payload.google_calendar_id, member_id),
         )
+        row = require_member_row(conn, member_id)
+    return member_out(row)
+
+
+@app.post("/api/family-members/{member_id}/move", response_model=FamilyMemberOut)
+def move_member(member_id: int, payload: MoveIn) -> FamilyMemberOut:
+    with get_connection() as conn:
+        require_member_row(conn, member_id)
+        move_ordered_row(conn, "family_members", member_id, payload.direction)
         row = require_member_row(conn, member_id)
     return member_out(row)
 

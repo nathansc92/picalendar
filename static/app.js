@@ -615,6 +615,63 @@ document.addEventListener("alpine:init", () => {
       }
     },
 
+    async refreshMembers() {
+      this.members = await request("/api/family-members");
+    },
+
+    async moveMember(member, direction) {
+      const key = `member-move-${member.id}`;
+      if (this.isBusy(key)) return;
+      this.setBusy(key, true);
+      this.settingsError = "";
+      try {
+        await request(`/api/family-members/${member.id}/move`, {
+          method: "POST",
+          body: { direction },
+        });
+        await this.refreshMembers();
+        const active = await request("/api/routines/active");
+        this.applyActiveRoutine(active);
+        this.settingsMessage = "Person order updated.";
+      } catch (error) {
+        this.settingsError = error.message;
+      } finally {
+        this.setBusy(key, false);
+      }
+    },
+
+    async saveMemberColor(member, color) {
+      if ((member.color || "").toUpperCase() === color.toUpperCase()) {
+        return;
+      }
+      this.setBusy(`color-${member.id}`, true);
+      this.settingsError = "";
+      try {
+        const updated = await request(`/api/family-members/${member.id}`, {
+          method: "PUT",
+          body: { name: member.name, color },
+        });
+        const index = this.members.findIndex((item) => item.id === member.id);
+        if (index >= 0) this.members.splice(index, 1, updated);
+        this.chores = this.chores.map((chore) =>
+          chore.family_member_id === updated.id
+            ? { ...chore, member_color: updated.color }
+            : chore,
+        );
+        this.routineColumns = this.routineColumns.map((column) =>
+          column.member.id === updated.id
+            ? { ...column, member: { ...column.member, color: updated.color } }
+            : column,
+        );
+        this.settingsMessage = `${updated.name}'s color was updated.`;
+        if (this.calendar) this.calendar.refetchEvents();
+      } catch (error) {
+        this.settingsError = error.message;
+      } finally {
+        this.setBusy(`color-${member.id}`, false);
+      }
+    },
+
     async saveCalendarId(member) {
       const value = (member.google_calendar_id || "").trim() || "primary";
       this.setBusy(`cal-${member.id}`, true);

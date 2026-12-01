@@ -825,15 +825,40 @@
         </form>
         <p class="mt-4 text-lg text-stone-600">Unlink clears this person's Google login and removes their events from this screen. Events stay on Google—link again (or link someone else) and sync to reload them.</p>
         <p class="mt-2 text-lg text-stone-600">Remove deletes the person entirely: same calendar cleanup, and their chores stay without an assignee.</p>
+        <p class="mt-2 text-lg text-stone-600">Use the arrows to set display order on the calendar filter, chores, routines, and elsewhere.</p>
         <ul class="mt-6 space-y-4">
-          <template x-for="member in members" :key="'acct-' + member.id">
+          <template x-for="(member, index) in members" :key="'acct-' + member.id">
             <li class="rounded-3xl bg-stone-50 p-4 ring-1 ring-stone-200">
               <div class="flex flex-wrap items-center gap-3">
+                <div class="flex shrink-0 items-center gap-1">
+                  <button type="button" @click="moveMember(member, 'up')" :disabled="index === 0 || isBusy('member-move-' + member.id)"
+                    aria-label="Move person up"
+                    class="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-stone-900 ring-1 ring-stone-300 disabled:opacity-40">
+                    <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg>
+                  </button>
+                  <button type="button" @click="moveMember(member, 'down')" :disabled="index === members.length - 1 || isBusy('member-move-' + member.id)"
+                    aria-label="Move person down"
+                    class="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-stone-900 ring-1 ring-stone-300 disabled:opacity-40">
+                    <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10l6 6 6-6"/></svg>
+                  </button>
+                </div>
                 <span class="h-5 w-5 rounded-full" :style="`background-color: ${member.color}`"></span>
                 <p class="text-2xl font-bold" x-text="member.name"></p>
                 <span class="inline-flex min-h-12 items-center rounded-full px-4 text-base font-bold"
                   :class="member.linked ? 'bg-teal-700 text-white' : 'bg-stone-200 text-stone-700'"
                   x-text="member.linked ? 'Linked' : 'Not linked'"></span>
+              </div>
+              <p class="mt-3 text-lg font-bold" :id="'member-color-' + member.id">Color</p>
+              <div class="mt-2 flex flex-wrap gap-2" role="group" :aria-labelledby="'member-color-' + member.id">
+                <template x-for="color in memberColors" :key="'mc-' + member.id + '-' + color">
+                  <button type="button" @click="saveMemberColor(member, color)"
+                    :disabled="isBusy('color-' + member.id)"
+                    class="min-h-12 min-w-12 rounded-full disabled:opacity-60"
+                    :class="(member.color || '').toUpperCase() === color.toUpperCase() ? 'ring-4 ring-stone-900' : 'ring-2 ring-white'"
+                    :style="`background-color: ${color}`"
+                    :aria-label="color"
+                    :aria-pressed="(member.color || '').toUpperCase() === color.toUpperCase() ? 'true' : 'false'"></button>
+                </template>
               </div>
               <label class="mt-3 block text-lg font-bold" :for="'cal-' + member.id">Google calendar id</label>
               <p class="mt-1 text-base text-stone-600">Use <span class="font-bold">primary</span> for that person's main calendar, or a full address such as <span class="font-bold">name@gmail.com</span>.</p>

@@ -91,6 +91,7 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 color TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now'))
             )
             """
@@ -136,6 +137,7 @@ def init_db() -> None:
             """
         )
         _ensure_member_google_columns(conn)
+        _ensure_member_sort_order(conn)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS sync_state (
@@ -302,6 +304,25 @@ def _ensure_member_google_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE family_members ADD COLUMN token_file TEXT")
 
 
+def _ensure_member_sort_order(conn: sqlite3.Connection) -> None:
+    """Add per-person display order (calendar chips, chore filters, etc.)."""
+    existing = {
+        row["name"] for row in conn.execute("PRAGMA table_info(family_members)")
+    }
+    if "sort_order" not in existing:
+        conn.execute(
+            "ALTER TABLE family_members ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
+        )
+        rows = conn.execute(
+            "SELECT id FROM family_members ORDER BY name COLLATE NOCASE, id ASC"
+        ).fetchall()
+        for order, row in enumerate(rows, start=1):
+            conn.execute(
+                "UPDATE family_members SET sort_order = ? WHERE id = ?",
+                (order, row["id"]),
+            )
+
+
 def seed_if_empty(conn: sqlite3.Connection) -> None:
     """Insert sample people, chores, and assets only on a brand-new database."""
     counts = [
@@ -322,10 +343,10 @@ def seed_if_empty(conn: sqlite3.Connection) -> None:
         ("Aiden", "#8B5CF6"),
     )
     member_ids: list[int] = []
-    for name, color in members:
+    for order, (name, color) in enumerate(members, start=1):
         cursor = conn.execute(
-            "INSERT INTO family_members (name, color) VALUES (?, ?)",
-            (name, color),
+            "INSERT INTO family_members (name, color, sort_order) VALUES (?, ?, ?)",
+            (name, color, order),
         )
         member_ids.append(int(cursor.lastrowid))
     katie_id, nathan_id, lily_id, owen_id, aiden_id = member_ids
@@ -525,7 +546,7 @@ def seed_events_if_empty(conn: sqlite3.Connection) -> None:
     )
 
 
-_ORDERED_TABLES = ("lists", "list_items", "routines", "routine_steps")
+_ORDERED_TABLES = ("lists", "list_items", "routines", "routine_steps", "family_members")
 
 _sentinel_unset = object()
 
@@ -540,7 +561,11 @@ def next_sort_order(
     """Next sort_order for a new list/routine, or for a new item/step in one scope."""
     if table not in _ORDERED_TABLES:
         raise ValueError(f"Unsupported table: {table}")
-    if table == "lists":
+    if table == "family_members":
+        row = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM family_members"
+        ).fetchone()
+    elif table == "lists":
         row = conn.execute(
             "SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM lists"
         ).fetchone()
@@ -601,7 +626,11 @@ def move_ordered_row(
         raise ValueError(f"Unsupported table: {table}")
     if direction not in ("up", "down"):
         raise ValueError(f"Unsupported direction: {direction}")
-    if table == "lists":
+    if table == "family_members":
+        rows = conn.execute(
+            "SELECT id FROM family_members ORDER BY sort_order ASC, id ASC"
+        ).fetchall()
+    elif table == "lists":
         rows = conn.execute(
             "SELECT id FROM lists ORDER BY sort_order ASC, id ASC"
         ).fetchall()
