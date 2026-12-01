@@ -103,3 +103,17 @@ button {
 .touch-calendar .fc-timegrid-now-indicator-line {
   border-color: #0f766e;
 }
+
+.routine-active-step__title {
+  container-type: inline-size;
+  min-height: 4rem;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: clamp(1.25rem, 0.5rem + 4cqi, 1.5rem);
+}

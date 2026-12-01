@@ -137,14 +137,14 @@
 
         <ul class="space-y-4">
           <template x-for="chore in filteredChores" :key="chore.id">
-            <li class="flex items-stretch gap-4 rounded-3xl bg-white p-4 shadow-sm ring-1 ring-stone-200" :class="chore.completed && 'opacity-70'">
+            <li class="flex items-center gap-4 rounded-3xl bg-white p-4 shadow-sm ring-1 ring-stone-200" :class="chore.completed && 'opacity-70'">
               <button type="button"
                 class="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border-4 text-3xl font-bold"
                 :class="chore.completed ? 'border-teal-700 bg-teal-700 text-white' : 'border-stone-300 bg-white text-transparent'"
                 :aria-pressed="chore.completed ? 'true' : 'false'"
                 :aria-label="chore.completed ? 'Mark chore not done' : 'Mark chore done'"
                 @click="toggleChore(chore)">✓</button>
-              <div class="min-w-0 flex-1 py-1">
+              <div class="flex min-h-16 min-w-0 flex-1 items-center">
                 <p class="truncate text-2xl font-bold" :class="chore.completed && 'line-through'" x-text="chore.title"></p>
               </div>
               <div class="flex shrink-0 items-center">
@@ -408,7 +408,7 @@
                           :aria-pressed="item.checked ? 'true' : 'false'"
                           @click="toggleRoutineProgress(item, column)">✓</button>
                         <button type="button" @click="toggleRoutineProgress(item, column)"
-                          class="min-h-12 min-w-0 flex-1 truncate rounded-xl px-2 text-left text-2xl font-bold"
+                          class="routine-active-step__title min-w-0 flex-1 rounded-xl px-2 text-left"
                           :class="item.checked && 'line-through'"
                           :aria-label="item.checked ? 'Uncheck item' : 'Check item'"
                           x-text="item.title"></button>
