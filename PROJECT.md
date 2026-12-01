@@ -145,7 +145,7 @@ family-dashboard/
 * Two panes: list names on the left, the selected list's items on the right. Lists are household-wide and have no family-member field.
 * Each sidebar row shows how many items are still unchecked. **New List** sits at the bottom of that column. **Edit** above the lists reveals up, down, and delete icons beside each name; it switches to **Done** and hides those icons again. Deleting a list still asks for confirmation.
 * Items have a large checkbox. Checked items stay in place with a strikethrough. **Clear checked** deletes every checked item on the open list and leaves the rest in order. **Edit** beside that button reveals up, down, and delete icons on each item, and turns the list name into a text field. It switches to **Done** and hides those icons again.
-* Tap an item's text at any time to rename it. Deleting a whole list still asks for confirmation, from the list's trash icon.
+* Tap an item's text at any time to rename it. The last row is a dim blank item: type a name and leave the field to add it, or leave it blank and nothing is added. Deleting a whole list still asks for confirmation, from the list's trash icon.
 * Names use the on-screen keyboard.
 
 ---

@@ -145,6 +145,7 @@ def init_db() -> None:
             )
             """
         )
+        _ensure_sync_state_columns(conn)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chores_member ON chores(family_member_id)"
         )
@@ -207,6 +208,27 @@ def init_db() -> None:
         )
         seed_if_empty(conn)
         seed_events_if_empty(conn)
+        _repair_stale_sync_cursors(conn)
+
+
+def _repair_stale_sync_cursors(conn: sqlite3.Connection) -> None:
+    """Drop incremental tokens when nothing from Google is cached locally."""
+    google_events = conn.execute(
+        "SELECT COUNT(*) AS total FROM events WHERE google_event_id IS NOT NULL"
+    ).fetchone()["total"]
+    if google_events:
+        return
+    if conn.execute("SELECT COUNT(*) AS total FROM sync_state").fetchone()["total"]:
+        conn.execute("DELETE FROM sync_state")
+
+
+def _ensure_sync_state_columns(conn: sqlite3.Connection) -> None:
+    """Track how many rows each cursor last imported."""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(sync_state)")}
+    if "last_import_count" not in existing:
+        conn.execute(
+            "ALTER TABLE sync_state ADD COLUMN last_import_count INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def _ensure_member_google_columns(conn: sqlite3.Connection) -> None:

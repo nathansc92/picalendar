@@ -153,7 +153,6 @@
                 @click="toggleChore(chore)">✓</button>
               <div class="min-w-0 flex-1 py-1">
                 <p class="truncate text-2xl font-bold" :class="chore.completed && 'line-through'" x-text="chore.title"></p>
-                <p class="mt-1 text-lg text-stone-500" x-show="chore.notes" x-text="chore.notes"></p>
               </div>
               <div class="flex shrink-0 items-center">
                 <span class="inline-flex min-h-12 items-center rounded-full px-4 text-lg font-bold text-white"
@@ -326,7 +325,6 @@
                     x-text="editingItems ? 'Done' : 'Edit'"></button>
                 </div>
                 <div class="min-h-0 flex-1 overflow-y-auto p-3">
-                  <p x-show="listItems.length === 0" class="rounded-3xl bg-stone-50 px-6 py-16 text-center text-2xl text-stone-500">Nothing on this list yet.</p>
                   <ul class="space-y-3">
                     <template x-for="(item, index) in listItems" :key="item.id">
                       <li class="flex items-center gap-2 rounded-3xl bg-stone-50 p-3 ring-1 ring-stone-200" :class="item.checked && 'opacity-70'">
@@ -363,15 +361,18 @@
                         </div>
                       </li>
                     </template>
+                    <li class="flex items-center gap-2 rounded-3xl bg-stone-50 p-3 text-stone-400 ring-1 ring-stone-200">
+                      <span class="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border-4 border-stone-200 bg-white text-3xl font-bold text-transparent" aria-hidden="true">✓</span>
+                      <button type="button" x-show="editingItemId !== 'new'" @click="startNewItem()"
+                        class="min-h-12 min-w-0 flex-1 truncate rounded-xl px-2 text-left text-2xl font-bold text-stone-400">Add an item</button>
+                      <form x-show="editingItemId === 'new'" class="min-w-0 flex-1" data-keep-keyboard @submit.prevent="commitNewItem()">
+                        <label class="sr-only" for="new-item-title">New item</label>
+                        <input id="new-item-title" x-ref="newItemTitle" x-model="newItemTitle" type="text" inputmode="none" data-keyboard="text" maxlength="200"
+                          class="w-full rounded-2xl border-2 border-stone-300 px-4 text-xl text-stone-900" @focusout="commitNewItem()">
+                      </form>
+                    </li>
                   </ul>
                 </div>
-                <form class="flex flex-wrap items-center gap-2 border-t border-stone-200 p-3" data-keep-keyboard @submit.prevent="addListItem()">
-                  <label class="sr-only" for="new-item-title">New item</label>
-                  <input id="new-item-title" x-ref="newItemTitle" x-model="newItemTitle" type="text" inputmode="none" data-keyboard="text" maxlength="200" placeholder="Add an item"
-                    class="min-w-0 flex-1 rounded-2xl border-2 border-stone-300 px-4 text-xl">
-                  <button type="submit" :disabled="isBusy('item-add')"
-                    class="min-h-12 rounded-2xl bg-teal-700 px-6 text-lg font-bold text-white active:bg-teal-800 disabled:opacity-60">Add</button>
-                </form>
               </div>
             </template>
           </div>
@@ -397,9 +398,6 @@
         <label class="mt-6 block text-lg font-bold" for="chore-title">Title</label>
         <input id="chore-title" x-ref="choreTitle" x-model="choreForm.title" type="text" inputmode="none" data-keyboard="text" maxlength="200" required
           class="mt-2 w-full rounded-2xl border-2 border-stone-300 px-4 text-xl">
-        <label class="mt-5 block text-lg font-bold" for="chore-notes">Notes</label>
-        <textarea id="chore-notes" x-model="choreForm.notes" inputmode="none" data-keyboard="text" maxlength="2000" rows="3"
-          class="mt-2 w-full rounded-2xl border-2 border-stone-300 px-4 py-3 text-xl"></textarea>
         <label class="mt-5 block text-lg font-bold" for="chore-member">Assign to</label>
         <select id="chore-member" x-model="choreForm.family_member_id" class="mt-2 w-full rounded-2xl border-2 border-stone-300 px-4 text-xl">
           <option value="">Anyone</option>
@@ -481,7 +479,7 @@
       :class="keyboardOpen && 'pb-[380px]'" @pointerdown.self="closeEventModal()">
       <form class="my-4 w-full max-w-3xl rounded-3xl bg-white p-8 shadow-2xl" @submit.prevent="saveEvent()">
         <h3 class="text-3xl font-extrabold" x-text="eventForm.id ? 'Edit event' : 'New event'"></h3>
-        <p x-show="calendarOffline" class="mt-3 rounded-2xl bg-amber-100 px-4 py-3 text-lg font-bold text-amber-950">Offline – Calendar edits paused</p>
+        <p x-show="calendarOffline && eventNeedsGoogle()" class="mt-3 rounded-2xl bg-amber-100 px-4 py-3 text-lg font-bold text-amber-950">Offline – Calendar edits paused</p>
         <p class="mt-2 text-lg text-stone-600" x-show="eventForm.rrule" x-text="repeatLabel(eventForm.rrule)"></p>
         <p x-show="eventError" role="alert" class="mt-4 rounded-2xl bg-red-100 px-4 py-3 text-lg text-red-900" x-text="eventError"></p>
 
@@ -494,8 +492,9 @@
           class="mt-2 w-full rounded-2xl border-2 border-stone-300 px-4 py-3 text-xl"></textarea>
 
         <p class="mt-5 text-lg font-bold">Who</p>
+        <p x-show="eventMembers.length === 0" class="mt-2 rounded-2xl bg-amber-100 px-4 py-3 text-lg text-amber-950">Link a Google account in Settings before adding events.</p>
         <div class="mt-2 flex flex-wrap gap-2" role="group" aria-label="Assign family member">
-          <template x-for="member in members" :key="'event-' + member.id">
+          <template x-for="member in eventMembers" :key="'event-' + member.id">
             <button type="button" @click="eventForm.member_id = String(member.id)"
               class="inline-flex min-h-12 items-center gap-2 rounded-full px-4 text-lg font-bold text-white"
               :class="String(eventForm.member_id) === String(member.id) ? 'ring-4 ring-stone-900' : 'opacity-55'"
@@ -561,13 +560,13 @@
         </div>
 
         <div class="mt-8 flex flex-wrap items-center justify-between gap-3">
-          <button type="button" x-show="eventForm.id" @click="deleteEventTap()" :disabled="calendarOffline || isBusy('event-delete')"
+          <button type="button" x-show="eventForm.id" @click="deleteEventTap()" :disabled="(calendarOffline && !!eventForm.google_event_id) || isBusy('event-delete')"
             class="min-h-12 rounded-2xl px-5 text-lg font-bold text-white disabled:opacity-60"
             :class="eventDeleteArmed ? 'bg-rose-800' : 'bg-rose-600'"
             x-text="eventDeleteArmed ? 'Tap again to delete' : (eventForm.rrule ? 'Delete series' : 'Delete')"></button>
           <div class="ml-auto flex gap-3">
             <button type="button" @click="closeEventModal()" class="min-h-12 rounded-2xl bg-stone-200 px-6 text-lg font-bold">Cancel</button>
-            <button type="submit" :disabled="calendarOffline || isBusy('event-save')" class="min-h-12 rounded-2xl bg-teal-700 px-6 text-lg font-bold text-white disabled:opacity-60">Save</button>
+            <button type="submit" :disabled="(calendarOffline && eventNeedsGoogle()) || isBusy('event-save')" class="min-h-12 rounded-2xl bg-teal-700 px-6 text-lg font-bold text-white disabled:opacity-60">Save</button>
           </div>
         </div>
       </form>
@@ -609,7 +608,8 @@
           <button type="submit" :disabled="isBusy('add-member')"
             class="mt-4 min-h-12 rounded-2xl bg-teal-700 px-6 text-lg font-bold text-white disabled:opacity-60">Add</button>
         </form>
-        <p class="mt-4 text-lg text-stone-600">Removing a person unlinks their Google account and removes their events from this calendar. Events stay on Google. Their chores stay, unassigned.</p>
+        <p class="mt-4 text-lg text-stone-600">Unlink clears this person's Google login and removes their events from this screen. Events stay on Google—link again (or link someone else) and sync to reload them.</p>
+        <p class="mt-2 text-lg text-stone-600">Remove deletes the person entirely: same calendar cleanup, and their chores stay without an assignee.</p>
         <ul class="mt-6 space-y-4">
           <template x-for="member in members" :key="'acct-' + member.id">
             <li class="rounded-3xl bg-stone-50 p-4 ring-1 ring-stone-200">
@@ -621,6 +621,7 @@
                   x-text="member.linked ? 'Linked' : 'Not linked'"></span>
               </div>
               <label class="mt-3 block text-lg font-bold" :for="'cal-' + member.id">Google calendar id</label>
+              <p class="mt-1 text-base text-stone-600">Use <span class="font-bold">primary</span> for that person's main calendar, or a full address such as <span class="font-bold">name@gmail.com</span>.</p>
               <input :id="'cal-' + member.id" x-model="member.google_calendar_id" type="text" inputmode="none"
                 data-keyboard="text" maxlength="320" placeholder="primary"
                 class="mt-2 w-full rounded-2xl border-2 border-stone-300 px-4 text-xl">

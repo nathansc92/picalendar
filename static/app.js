@@ -34,7 +34,7 @@ async function request(path, options = {}) {
 }
 
 function blankChore() {
-  return { id: null, title: "", notes: "", family_member_id: "", due_date: "" };
+  return { id: null, title: "", family_member_id: "", due_date: "" };
 }
 
 function blankAsset() {
@@ -166,6 +166,7 @@ function blankEvent(date, allDay) {
     description: "",
     member_id: "",
     calendar_id: null,
+    google_event_id: null,
     all_day: !!allDay,
     start_date: localISODate(start),
     end_date: localISODate(allDay ? start : end),
@@ -198,6 +199,7 @@ function formFromEvent(row) {
     description: row.description || "",
     member_id: row.member_id == null ? "" : String(row.member_id),
     calendar_id: row.calendar_id || null,
+    google_event_id: row.google_event_id || null,
     all_day: allDay,
     start_date: startDate,
     end_date: endDate,
@@ -342,6 +344,16 @@ document.addEventListener("alpine:init", () => {
 
     get calendarOffline() {
       return this.syncStatus.loaded && this.syncStatus.linked_count > 0 && this.syncStatus.online === false;
+    },
+
+    get eventMembers() {
+      return this.members.filter((member) => member.linked);
+    },
+
+    eventNeedsGoogle() {
+      const member = this.members.find((item) => String(item.id) === String(this.eventForm.member_id));
+      if (member && member.linked) return true;
+      return !!this.eventForm.google_event_id;
     },
 
     get filteredChores() {
@@ -871,7 +883,6 @@ document.addEventListener("alpine:init", () => {
       this.choreForm = {
         id: chore.id,
         title: chore.title,
-        notes: chore.notes || "",
         family_member_id: chore.family_member_id == null ? "" : String(chore.family_member_id),
         due_date: chore.due_date || "",
       };
@@ -887,7 +898,6 @@ document.addEventListener("alpine:init", () => {
     chorePayload() {
       return {
         title: this.choreForm.title.trim(),
-        notes: this.choreForm.notes.trim(),
         family_member_id:
           this.choreForm.family_member_id === "" ? null : Number(this.choreForm.family_member_id),
         due_date: this.choreForm.due_date || null,
@@ -1097,7 +1107,7 @@ document.addEventListener("alpine:init", () => {
       }
       const items = await request(`/api/lists/${listId}/items`);
       if (this.selectedListId !== listId) return;
-      if (this.editingItemId && !items.some((item) => item.id === this.editingItemId)) {
+      if (this.editingItemId && this.editingItemId !== "new" && !items.some((item) => item.id === this.editingItemId)) {
         this.editingItemId = null;
       }
       this.listItems = items;
@@ -1207,17 +1217,29 @@ document.addEventListener("alpine:init", () => {
       }
     },
 
-    async addListItem() {
+    startNewItem() {
+      if (this.editingItemId === "new") return;
+      this.editingItemId = "new";
+      this.newItemTitle = "";
+      this.$nextTick(() => {
+        if (this.$refs.newItemTitle) this.$refs.newItemTitle.focus();
+      });
+    },
+
+    async commitNewItem() {
+      if (this.editingItemId !== "new" || this.isBusy("item-add")) return;
       const title = this.newItemTitle.trim();
-      if (!this.selectedListId) return;
-      if (!title) {
-        this.error = "An item needs a name.";
+      const listId = this.selectedListId;
+      if (!title || !listId) {
+        this.editingItemId = null;
+        this.newItemTitle = "";
         return;
       }
+      this.editingItemId = null;
       this.setBusy("item-add", true);
       this.error = "";
       try {
-        const created = await request(`/api/lists/${this.selectedListId}/items`, {
+        const created = await request(`/api/lists/${listId}/items`, {
           method: "POST",
           body: { title },
         });
@@ -1231,10 +1253,10 @@ document.addEventListener("alpine:init", () => {
         if (this.kb && this.activeField && this.activeField.id === "new-item-title") {
           this.kb.setInput("");
         }
-        this.$nextTick(() => {
-          if (this.$refs.newItemTitle) this.$refs.newItemTitle.focus();
-        });
+        if (!this.isTextField(document.activeElement)) this.closeKeyboard(true);
       } catch (error) {
+        this.newItemTitle = title;
+        this.editingItemId = "new";
         this.error = error.message;
       } finally {
         this.setBusy("item-add", false);
@@ -1427,8 +1449,8 @@ document.addEventListener("alpine:init", () => {
         firstDay: 0,
         allDaySlot: true,
         nowIndicator: true,
-        slotDuration: "01:00:00",
-        snapDuration: "00:30:00",
+        slotDuration: "00:30:00",
+        snapDuration: "00:15:00",
         scrollTime: calendarScrollTime(),
         eventMinHeight: 48,
         expandRows: false,
@@ -1499,8 +1521,12 @@ document.addEventListener("alpine:init", () => {
       this.eventDeleteArmed = false;
       this.eventError = "";
       this.eventForm = existing ? formFromEvent(existing) : blankEvent(date, allDay);
-      if (!existing && !this.eventForm.member_id && this.members.length) {
-        this.eventForm.member_id = String(this.members[0].id);
+      const linked = this.eventMembers;
+      const chosen = this.members.find(
+        (item) => String(item.id) === String(this.eventForm.member_id),
+      );
+      if (!chosen?.linked) {
+        this.eventForm.member_id = linked.length ? String(linked[0].id) : "";
       }
       this.showEventModal = true;
       this.$nextTick(() => this.$refs.eventTitle && this.$refs.eventTitle.focus());
@@ -1625,7 +1651,7 @@ document.addEventListener("alpine:init", () => {
 
     async saveEvent() {
       this.eventDeleteArmed = false;
-      if (this.calendarOffline) {
+      if (this.calendarOffline && this.eventNeedsGoogle()) {
         this.eventError = "Offline – Calendar edits paused";
         return;
       }
@@ -1634,7 +1660,14 @@ document.addEventListener("alpine:init", () => {
         return;
       }
       if (!this.eventForm.member_id) {
-        this.eventError = "Choose who this event is for.";
+        this.eventError = "Link a Google account in Settings, then choose who this event is for.";
+        return;
+      }
+      const member = this.members.find(
+        (item) => String(item.id) === String(this.eventForm.member_id),
+      );
+      if (!member?.linked) {
+        this.eventError = "Choose someone with a linked Google account.";
         return;
       }
       if (!this.eventForm.all_day) {
@@ -1671,7 +1704,7 @@ document.addEventListener("alpine:init", () => {
 
     async deleteEventTap() {
       if (!this.eventForm.id) return;
-      if (this.calendarOffline) {
+      if (this.calendarOffline && this.eventForm.google_event_id) {
         this.eventError = "Offline – Calendar edits paused";
         return;
       }

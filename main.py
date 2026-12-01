@@ -1,9 +1,10 @@
 """Family hub kiosk API.
 
-Calendar creates, edits, and deletes go to Google Calendar first when a
-family member is linked, then to SQLite. If Google is unreachable those
-routes return 503 and leave the local row unchanged. Chores and maintenance
-stay local.
+Calendar creates, edits, and deletes go to Google Calendar for family members
+with a linked account, then to SQLite. Events require a linked Google account.
+If Google is unreachable, changes to Google-backed events return 503 and leave
+the local row unchanged.
+Chores and maintenance stay local.
 """
 
 from __future__ import annotations
@@ -114,7 +115,6 @@ class SyncStatusOut(BaseModel):
 
 class ChoreIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    notes: str = Field(default="", max_length=2000)
     family_member_id: int | None = None
     due_date: date | None = None
 
@@ -126,16 +126,10 @@ class ChoreIn(BaseModel):
             raise ValueError("Title is required")
         return cleaned
 
-    @field_validator("notes")
-    @classmethod
-    def strip_notes(cls, value: str) -> str:
-        return value.strip()
-
 
 class ChoreOut(BaseModel):
     id: int
     title: str
-    notes: str
     family_member_id: int | None
     member_name: str | None
     member_color: str | None
@@ -309,7 +303,7 @@ class EventOccurrenceOut(EventOut):
 
 
 CHORE_SQL = """
-SELECT c.id, c.title, c.notes, c.family_member_id, c.due_date, c.completed,
+SELECT c.id, c.title, c.family_member_id, c.due_date, c.completed,
        c.completed_at, c.created_at, m.name AS member_name, m.color AS member_color
 FROM chores c
 LEFT JOIN family_members m ON m.id = c.family_member_id
@@ -363,7 +357,8 @@ def raise_for_google(exc: Exception) -> None:
     if isinstance(exc, google_calendar.GoogleConfigError):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if isinstance(exc, google_calendar.GoogleRequestError):
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        code = 400 if exc.status == 404 else 502
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     raise exc
 
 
@@ -404,7 +399,6 @@ def chore_out(row: sqlite3.Row) -> ChoreOut:
     return ChoreOut(
         id=row["id"],
         title=row["title"],
-        notes=row["notes"],
         family_member_id=row["family_member_id"],
         member_name=row["member_name"],
         member_color=row["member_color"],
@@ -454,6 +448,20 @@ def require_member(conn: sqlite3.Connection, member_id: int | None) -> None:
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=400, detail="Family member not found")
+
+
+def require_linked_member(conn: sqlite3.Connection, member_id: int) -> None:
+    row = conn.execute(
+        "SELECT * FROM family_members WHERE id = ?",
+        (member_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=400, detail="Family member not found")
+    if not google_calendar.member_is_linked(row):
+        raise HTTPException(
+            status_code=400,
+            detail="Choose a family member with a linked Google account.",
+        )
 
 
 def require_asset(conn: sqlite3.Connection, asset_id: int) -> None:
@@ -717,6 +725,10 @@ def get_member(member_id: int) -> FamilyMemberOut:
 
 @app.put("/api/family-members/{member_id}/calendar", response_model=FamilyMemberOut)
 def update_member_calendar(member_id: int, payload: MemberCalendarIn) -> FamilyMemberOut:
+    try:
+        google_calendar.verify_member_calendar(member_id, payload.google_calendar_id)
+    except google_calendar.GoogleCalendarError as exc:
+        raise_for_google(exc)
     with get_connection() as conn:
         require_member_row(conn, member_id)
         conn.execute(
@@ -787,7 +799,7 @@ def create_chore(payload: ChoreIn) -> ChoreOut:
             INSERT INTO chores (title, notes, family_member_id, due_date, completed)
             VALUES (?, ?, ?, ?, 0)
             """,
-            (payload.title, payload.notes, payload.family_member_id, iso_date(payload.due_date)),
+            (payload.title, "", payload.family_member_id, iso_date(payload.due_date)),
         )
         row = require_chore(conn, int(cursor.lastrowid))
     return chore_out(row)
@@ -808,12 +820,11 @@ def update_chore(chore_id: int, payload: ChoreIn) -> ChoreOut:
         conn.execute(
             """
             UPDATE chores
-            SET title = ?, notes = ?, family_member_id = ?, due_date = ?
+            SET title = ?, family_member_id = ?, due_date = ?
             WHERE id = ?
             """,
             (
                 payload.title,
-                payload.notes,
                 payload.family_member_id,
                 iso_date(payload.due_date),
                 chore_id,
@@ -1173,7 +1184,7 @@ def create_event(payload: EventIn) -> EventOut:
     start_s, end_s, start_dt = canonical_event_times(payload)
     rrule = validated_rrule(payload, start_dt)
     with get_connection() as conn:
-        require_member(conn, payload.member_id)
+        require_linked_member(conn, payload.member_id)
     try:
         written = google_calendar.push_create(event_write_payload(payload, start_s, end_s, rrule))
     except google_calendar.GoogleCalendarError as exc:
@@ -1218,7 +1229,7 @@ def update_event(event_id: int, payload: EventIn) -> EventOut:
     rrule = validated_rrule(payload, start_dt)
     with get_connection() as conn:
         existing = require_event(conn, event_id)
-        require_member(conn, payload.member_id)
+        require_linked_member(conn, payload.member_id)
         existing_values = {key: existing[key] for key in existing.keys()}
     try:
         written = google_calendar.push_update(

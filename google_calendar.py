@@ -1,9 +1,11 @@
 """Multi-account Google Calendar OAuth and two-way sync.
 
 Each family member keeps a refresh token in ``tokens/{member_id}.json``.
-Reads use incremental ``syncToken`` polling. Creates, updates, and deletes
-reach Google before SQLite changes. A down network raises ``GoogleOffline``
-so calendar edits can pause while chores and maintenance stay local.
+Reads use incremental ``syncToken`` polling. Events for a linked person
+reach Google before SQLite changes. Events for someone with no Google
+account stay on the kiosk. A down network raises ``GoogleOffline`` for
+Google-backed edits so those can pause while local events, chores, and
+maintenance stay available.
 """
 
 from __future__ import annotations
@@ -223,14 +225,25 @@ def finish_oauth(state: str | None, code: str | None) -> int:
             """,
             (relative, calendar_id, member_id),
         )
+        _clear_sync_state_keys(conn, member_id, calendar_id)
     with _status_lock:
         _status["online"] = True
         _status["detail"] = "Google account linked. Sync to pull events."
     return member_id
 
 
+def verify_member_calendar(member_id: int, calendar_id: str) -> None:
+    """Check that Google knows this calendar id when the member is already linked."""
+    cleaned = (calendar_id or "").strip() or "primary"
+    member = next((row for row in _member_records() if row["id"] == member_id), None)
+    if member is None or not member["linked"]:
+        return
+    service = _service_for(member)
+    _execute(service.calendars().get(calendarId=cleaned))
+
+
 def unlink_member(member_id: int) -> None:
-    """Forget a member's token and the sync cursor for their calendar."""
+    """Forget a member's token, sync cursor, and cached calendar rows."""
     with _lock_for(member_id):
         with get_connection() as conn:
             row = conn.execute(
@@ -245,13 +258,8 @@ def unlink_member(member_id: int) -> None:
                 "UPDATE family_members SET token_file = NULL WHERE id = ?",
                 (member_id,),
             )
-            keys = {sync_state_key(member_id, calendar_id or "primary")}
-            if calendar_id:
-                keys.add(calendar_id)
-            conn.executemany(
-                "DELETE FROM sync_state WHERE calendar_id = ?",
-                [(key,) for key in keys],
-            )
+            _clear_sync_state_keys(conn, member_id, calendar_id or "primary")
+            conn.execute("DELETE FROM events WHERE member_id = ?", (member_id,))
         for candidate in {_safe_token_path(token_file), TOKENS_DIR / f"{member_id}.json"}:
             if candidate is not None and candidate.is_file():
                 candidate.unlink()
@@ -268,11 +276,7 @@ def sync_all_calendars() -> dict:
     try:
         try:
             _set_syncing(True)
-            members = [
-                member
-                for member in _member_records()
-                if member["google_calendar_id"] and member["token_file"]
-            ]
+            members = [member for member in _member_records() if member["linked"]]
             if not members:
                 _update_status(online=True, detail="No Google accounts linked yet.", syncing=False)
                 return current_status()
@@ -325,16 +329,13 @@ def sync_all_calendars() -> dict:
 
 
 def push_create(event_data: dict) -> WriteResult:
-    """Insert on Google when an account is linked. Local-only when none are."""
-    _block_if_offline()
+    """Insert on Google when this person is linked. Otherwise keep it local."""
     linked = [member for member in _member_records() if member["linked"]]
-    if not linked:
-        return WriteResult(
-            google_event_id=event_data.get("google_event_id"),
-            calendar_id=(event_data.get("calendar_id") or "").strip() or "primary",
-            member_id=event_data.get("member_id"),
-        )
-    account, calendar_id = _account_for_create(event_data, linked)
+    target = _account_for_create(event_data, linked)
+    if target is None:
+        return _local_write(event_data)
+    _block_if_offline()
+    account, calendar_id = target
     with _lock_for(account["id"]):
         service = _service_for(account)
         zone = _calendar_timezone(service, account["id"], calendar_id)
@@ -353,18 +354,23 @@ def push_create(event_data: dict) -> WriteResult:
 
 
 def push_update(existing: dict, event_data: dict) -> WriteResult:
-    """Patch the Google event, or insert it when the local row was never synced."""
-    _block_if_offline()
+    """Patch the Google event, or keep a local copy when this person has no account."""
     linked = [member for member in _member_records() if member["linked"]]
-    if not linked:
-        google_id = event_data.get("google_event_id") or existing.get("google_event_id")
-        calendar_id = (event_data.get("calendar_id") or existing.get("calendar_id") or "primary")
-        return WriteResult(google_id, str(calendar_id).strip() or "primary", event_data.get("member_id"))
-    if not existing.get("google_event_id"):
+    google_id = existing.get("google_event_id")
+    if not google_id:
         return push_create(event_data)
 
+    target = _account_for_create(event_data, linked)
+    if target is None:
+        if not linked:
+            return _local_write(event_data, existing)
+        _block_if_offline()
+        account, calendar_id = _account_for_existing(existing, linked)
+        _delete_google_event(account, calendar_id, google_id)
+        return WriteResult(None, calendar_id, event_data.get("member_id"))
+
+    _block_if_offline()
     account, calendar_id = _account_for_existing(existing, linked)
-    google_id = existing["google_event_id"]
     with _lock_for(account["id"]):
         service = _service_for(account)
         zone = _calendar_timezone(service, account["id"], calendar_id)
@@ -384,12 +390,16 @@ def push_update(existing: dict, event_data: dict) -> WriteResult:
 
 def push_delete(existing: dict) -> None:
     """Delete on Google when this row has a Google id and an account is linked."""
-    _block_if_offline()
     linked = [member for member in _member_records() if member["linked"]]
     google_id = existing.get("google_event_id")
     if not linked or not google_id:
         return
+    _block_if_offline()
     account, calendar_id = _account_for_existing(existing, linked)
+    _delete_google_event(account, calendar_id, google_id)
+
+
+def _delete_google_event(account: dict, calendar_id: str, google_id: str) -> None:
     with _lock_for(account["id"]):
         service = _service_for(account)
         _execute(
@@ -403,6 +413,19 @@ def push_delete(existing: dict) -> None:
     note_reachable()
 
 
+def _local_write(event_data: dict, existing: dict | None = None) -> WriteResult:
+    """Store an event without calling Google."""
+    google_id = event_data.get("google_event_id")
+    if google_id is None and existing is not None:
+        google_id = existing.get("google_event_id")
+    calendar_id = event_data.get("calendar_id") or (existing or {}).get("calendar_id") or "primary"
+    return WriteResult(
+        google_id,
+        str(calendar_id).strip() or "primary",
+        event_data.get("member_id"),
+    )
+
+
 def _sync_member(member: dict) -> None:
     path = member["token_path"]
     if path is None or not path.is_file():
@@ -412,6 +435,13 @@ def _sync_member(member: dict) -> None:
     with _lock_for(member["id"]):
         service = _service_for(member)
         previous = _read_sync_token(key)
+        cached = _cached_google_event_count(member["id"])
+        if cached == 0 and previous and _read_last_import_count(key) > 0:
+            logger.info(
+                "Stale sync cursor for %s with an empty cache; running full sync",
+                member["name"],
+            )
+            previous = None
         items, new_token = _list_events(service, calendar_id, previous)
         _apply_items(member["id"], calendar_id, items, key, new_token, previous)
 
@@ -455,6 +485,7 @@ def _apply_items(
 ) -> None:
     token = sync_token or previous_token
     synced_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    imported = 0
     with get_connection() as conn:
         for item in items:
             change = _change_from_item(item)
@@ -472,7 +503,7 @@ def _apply_items(
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(google_event_id) DO UPDATE SET
                     calendar_id = excluded.calendar_id,
-                    member_id = COALESCE(events.member_id, excluded.member_id),
+                    member_id = excluded.member_id,
                     title = excluded.title,
                     description = excluded.description,
                     start_time = excluded.start_time,
@@ -494,15 +525,17 @@ def _apply_items(
                     payload["updated_at"],
                 ),
             )
+            imported += 1
         conn.execute(
             """
-            INSERT INTO sync_state (calendar_id, sync_token, last_synced_at)
-            VALUES (?, ?, ?)
+            INSERT INTO sync_state (calendar_id, sync_token, last_synced_at, last_import_count)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(calendar_id) DO UPDATE SET
                 sync_token = excluded.sync_token,
-                last_synced_at = excluded.last_synced_at
+                last_synced_at = excluded.last_synced_at,
+                last_import_count = excluded.last_import_count
             """,
-            (sync_key, token, synced_at),
+            (sync_key, token, synced_at, imported),
         )
 
 
@@ -597,16 +630,19 @@ def _event_body(event_data: dict, time_zone: str, *, clear_missing_rule: bool) -
     return body
 
 
-def _account_for_create(event_data: dict, linked: list[dict]) -> tuple[dict, str]:
+def _account_for_create(event_data: dict, linked: list[dict]) -> tuple[dict, str] | None:
+    """Return the Google account for this person, or None when nobody is linked."""
     member_id = event_data.get("member_id")
     if member_id is not None:
         account = next((row for row in linked if row["id"] == member_id), None)
         if account is None:
             raise GoogleNotLinked(
-                "Link this person's Google account in Settings before saving calendar events."
+                "Choose a family member with a linked Google account."
             )
     elif len(linked) == 1:
         account = linked[0]
+    elif not linked:
+        return None
     else:
         raise GoogleNotLinked(
             "Choose a family member so this event is saved to their Google Calendar."
@@ -698,6 +734,11 @@ def _execute(request, *, allow_missing: bool = False):
             return None
         if status == 410:
             raise SyncTokenExpired("Google sync token expired") from exc
+        if status == 404:
+            raise GoogleRequestError(
+                "Calendar not found. In Settings use primary or the calendar's Google address.",
+                status,
+            ) from exc
         if status in OFFLINE_HTTP:
             note_offline()
             raise GoogleOffline(OFFLINE_DETAIL) from exc
@@ -792,6 +833,46 @@ def _read_sync_token(key: str) -> str | None:
         return None
     token = (row["sync_token"] or "").strip()
     return token or None
+
+
+def _read_last_import_count(key: str) -> int:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT last_import_count FROM sync_state WHERE calendar_id = ?",
+            (key,),
+        ).fetchone()
+    if row is None:
+        return 0
+    try:
+        return max(0, int(row["last_import_count"]))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _cached_google_event_count(member_id: int) -> int:
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS total
+            FROM events
+            WHERE member_id = ? AND google_event_id IS NOT NULL
+            """,
+            (member_id,),
+        ).fetchone()
+    if row is None:
+        return 0
+    return int(row["total"])
+
+
+def _clear_sync_state_keys(conn, member_id: int, calendar_id: str) -> None:
+    cleaned = (calendar_id or "").strip() or "primary"
+    keys = {sync_state_key(member_id, cleaned)}
+    if cleaned.lower() != "primary":
+        keys.add(cleaned)
+    conn.executemany(
+        "DELETE FROM sync_state WHERE calendar_id = ?",
+        [(key,) for key in keys],
+    )
 
 
 def _latest_sync_time() -> str | None:
